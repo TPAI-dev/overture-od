@@ -30,7 +30,7 @@ and inherits its license accordingly:
 
   * The game data in `data/` (race, tech, spell, hero, and ruleset tables) starts from
     OpenDominion tag 1.53.0. `data/ruleset.json` records the exact source commit
-    and the exclusion of Pirate from the player roster.
+    and the Pirates Test Round settings.
 
 All OpenDominion game content, names, and rules remain the property of the
 OpenDominion project and its contributors.

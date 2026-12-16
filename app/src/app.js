@@ -1,5 +1,6 @@
 import { prepareSeason, samePerks } from "./season.js";
 import { engine } from "./bridge.js";
+import { previewRaceChange } from "./race.js";
 import { Spine } from "./spine.js";
 import { Charts } from "./charts.js";
 import { createEditor, scanFeasibility, platinumFlow, syncMaintainedSpells, syncAutoInvest } from "./editor.js";
@@ -148,7 +149,10 @@ async function restoreFromHistory() {
   updateHistoryButtons();
 }
 async function loadMeta(race) {
-  meta = await engine.meta(race, plan.roundPerks);
+  applyMeta(await engine.meta(race, plan.roundPerks));
+}
+function applyMeta(next) {
+  meta = next;
   syncPlanRuleset();
   const badge = $("#rulesetBadge");
   if (badge && meta.ruleset) {
@@ -204,7 +208,16 @@ async function init() {
   const sel = $("#raceSelect");
   for (const r of await engine.races()) { const o = document.createElement("option"); o.value = r; o.textContent = r.replace("-", " "); sel.appendChild(o); }
   sel.value = plan.race;
-  sel.addEventListener("change", async () => { recordUndo("race"); plan.race = sel.value; await loadMeta(plan.race); await recompute(0); if (editor?.isOpen()) editor.rerender(); });
+  sel.addEventListener("change", async () => {
+    const next = await previewRaceChange(sel, () => plan, (message) => toastText(message, "warn"));
+    if (!next) return;
+    recordUndo("race");
+    plan.race = next.race;
+    sel.value = next.race;
+    applyMeta(next.meta);
+    applyTrace(next.trace, 0);
+    if (editor?.isOpen()) editor.rerender();
+  });
 
   const dp = $("#dpInput");
   dp.value = plan.dpTarget;
@@ -403,6 +416,9 @@ async function recompute(editHour = null) {
     showSimError(e);
     return;
   }
+  applyTrace(next, editHour);
+}
+function applyTrace(next, editHour) {
   prev = trace;
   trace = next;
   clearSimError();

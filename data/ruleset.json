@@ -9,9 +9,7 @@
     "researchPoints": 350,
     "landAcres": 20
   },
-  "disabledDespitePlayable": [
-    "pirate"
-  ],
+  "disabledDespitePlayable": [],
   "productionOverrides": {},
   "roundPerks": [],
   "overtureRoundPerks": [
@@ -21,6 +19,6 @@
     { "key": "treasure_hunts", "value": 1 }
   ],
   "sourceDecisions": {
-    "pirate": "The developer lists Pirate as bots only in CHANGELOG.md despite playable: true in the YAML."
+    "pirate": "Pirate is playable in the Pirates Test Round, consistent with the race file and the game roster."
   }
 }

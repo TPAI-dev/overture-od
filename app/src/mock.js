@@ -35,6 +35,7 @@ const HOME_LAND = {
   "merfolk": "water",
   "nomad-rework": "plain",
   "orc": "forest",
+  "pirate": "water",
   "spirit-rework": "water",
   "sylvan": "forest",
   "troll": "plain",
@@ -117,6 +118,7 @@ export function meta(race) {
 
 export function simulate(plan) {
   const { buildingLand, homeLand, boatCapacity: baseBoatCapacity } = meta(plan.race);
+  const pirate = plan.race === "pirate";
   const perks = plan.roundPerks ?? PREVIEW_RULESET.roundPerks;
   if (perks.some((p) => p.key === "enable_building" && String(p.value).trim() === "forest_haven")) {
     throw new Error("Forest Havens are unavailable in Round 53");
@@ -139,8 +141,14 @@ export function simulate(plan) {
     const active = activePerks(hour);
     const has = (key, building) => active.some((p) => p.key === key && String(p.value).trim() === building);
     return Object.keys(buildingLand).filter((b) => !has("disable_building", b)
+      && !(pirate && (b === "home" || b === "barracks"))
       && (b !== "shipyard" || has("enable_building", b)));
   };
+  for (const action of plan.oopActions || []) {
+    if (action.type === "construct" && action.n > 0 && !constructibleAt(OOP_HOUR).includes(action.building)) {
+      throw new Error("Unavailable building at OOP: " + action.building);
+    }
+  }
   const land = Object.fromEntries(LAND_TYPES.map((t) => [t, t === homeLand ? 350 : 0]));
   const b = Object.fromEntries([...Object.keys(BUILDING_LAND), "home", "shrine"].map((k) => [k, 0]));
   const mil = { u1: 0, u2: 0, u3: 0, u4: 0, spies: 0, assassins: 0, wizards: 0, archmages: 0 };
@@ -214,7 +222,8 @@ export function simulate(plan) {
     return perAcre * n - (discounted > 0 ? rceilDiscount(perAcre * discounted * (1 - discountedLandMultiplier())) : 0);
   };
   const jobs = () => (totalB() - b.home - b.barracks) * 20;
-  const maxPop = () => r((b.home * HOUSING.home + (totalB() - b.home) * HOUSING.nonHome + constructingTotal() * HOUSING.constructing + barren() * HOUSING.barren) * (1 + prestige / 10000 + keepBonus()));
+  const maxPop = () => r((b.home * HOUSING.home + (totalB() - b.home) * HOUSING.nonHome + constructingTotal() * HOUSING.constructing + barren() * HOUSING.barren
+    + (pirate ? 25 * (land.water - builtOn("water") - constructingOn("water")) : 0)) * (1 + prestige / 10000 + keepBonus()));
   const employed = () => Math.min(jobs(), peasants);
   const smithyMult = () => 1 - Math.min((b.smithy / Math.max(1, totalLand())) * 2, 0.36);
   const gtBonus = () => Math.min(1.6 * b.guard_tower / Math.max(1, totalLand()), 0.32);
@@ -341,7 +350,7 @@ export function simulate(plan) {
     const row = snapshot(hour);
     if (hour > 0) applyArrivals(hour + 1);
     const inRoyalOrEliteGuard = plan.guardFromHour != null && hour >= plan.guardFromHour;
-    const boatsProtected = rceil(b.dock * (2.25 + 0.05 * row.roundDay) * (1 + harborBoatBonus()));
+    const boatsProtected = rceil(b.dock * (2.25 + 0.05 * row.roundDay) * (1 + harborBoatBonus() - (pirate ? 0.5 : 0)));
     const returning = queue.reduce((sum, q) => q.kind === "boats" ? sum + q.n : sum, 0);
     const unprotectedBoats = round4(Math.max(0, boats + returning - boatsProtected));
     const rate = inRoyalOrEliteGuard || (!daysLate && hour < OOP_HOUR) ? 0 : activePerks(hour)
@@ -356,7 +365,7 @@ export function simulate(plan) {
     return {
       ...row, inRoyalOrEliteGuard, boatsProtected, unprotectedBoats, smugglingIncome,
       platPerHr: Math.floor(Math.round(raw * multiplier * 1e10) / 1e10),
-      boatsPerHr: round4(b.dock / 20 * (1 + harborBoatBonus() + techPerk("boat_production") / 100)),
+      boatsPerHr: round4(b.dock / 20 * (1 + (pirate ? 1 : 0) + harborBoatBonus() + techPerk("boat_production") / 100)),
       warshipsPerHr: round4(ready(Math.min(shipyardLimit(), producingShipyards()), warships)),
       treasureShipsPerHr: huntsEnabled(hour) ? round4(ready(Math.min(totalLand() / 10, b.factory), treasureShips)) : 0,
       foodNet: foodGross - r(population * 0.25) - r(food * 0.01),

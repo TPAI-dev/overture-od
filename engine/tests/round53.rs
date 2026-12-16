@@ -28,7 +28,7 @@ fn official_round53_data_and_player_roster() {
     assert_eq!(data::get().races["demon"].units[1].power["offense"], 0.0);
     assert_eq!(data::get().races["demon"].units[2].power["offense"], 1.0);
     assert!(data::get().ruleset.production_overrides.is_empty());
-    assert!(plan::overture_plan_error(&json!({"race":"pirate"})).is_some());
+    assert!(plan::overture_plan_error(&json!({"race":"pirate"})).is_none());
     assert!(plan::overture_plan_error(&json!({"race":"merfolk"})).is_none());
 }
 

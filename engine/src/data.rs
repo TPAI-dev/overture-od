@@ -651,7 +651,7 @@ mod tests {
         assert_eq!(get().ruleset.source_tag, ENGINE_SOURCE_TAG);
         assert_eq!(get().ruleset.source_commit, ENGINE_SOURCE_COMMIT);
         let live: HashSet<String> = live_race_keys().into_iter().collect();
-        assert_eq!(live.len(), 21, "round 53 offers 21 races");
+        assert_eq!(live.len(), 22);
 
         // Reworked races: the LIVE variant is the `*-rework` key, never the classic.
         for (classic, rework) in [
@@ -672,7 +672,7 @@ mod tests {
         }
 
         assert!(get().races["pirate"].playable);
-        assert!(!is_live_race("pirate"));
+        assert!(is_live_race("pirate") && live.contains("pirate"));
         assert!(round_perks().is_empty());
 
         // Planewalker is disabled directly in the tagged source.

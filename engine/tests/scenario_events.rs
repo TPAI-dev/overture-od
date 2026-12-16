@@ -21,7 +21,7 @@ fn invasion_state() -> DominionState {
 #[test]
 fn invasion_queues_typed_land_and_slot_specific_returns() {
     let mut state = invasion_state();
-    state.military_draftees = 6_000;
+    state.military_draftees = 6_750;
     state.military_unit1 = 600;
     state.military_unit4 = 600;
     state.resource_boats = 40.0;
@@ -247,6 +247,7 @@ fn invasion_enforces_live_morale_and_home_force_rules_without_mutating_state() {
     let mut exposed_home = invasion_state();
     // Keep the land floor below the army's actual DP so this isolates the
     // percentage rule rather than passing through min-defense clamping.
+    exposed_home.round_day = 2;
     exposed_home.land_plain = 350;
     exposed_home.military_draftees = 0;
     let exposed_event = scenario_event::ScenarioEvent::Invasion {
@@ -322,6 +323,96 @@ fn overture_adapter_extends_only_for_the_event_return_window() {
         12,
         "an invasion replay includes the +12 land-arrival row"
     );
+}
+
+#[test]
+fn day_one_defense_applies_only_when_sending_defensive_power() {
+    let mut state = invasion_state();
+    state.round_day = 1;
+    state.land_plain = 600;
+    state.military_unit4 = 200;
+    state.military_draftees = 2_749;
+    let event = |sent: [i64; 4]| {
+        serde_json::from_value(serde_json::json!({
+            "type":"invasion", "id":"opening", "hour":49, "targetLand":400, "targetDp":800,
+            "sent":sent
+        }))
+        .unwrap()
+    };
+    let cavalry = event([0, 0, 0, 200]);
+    let before = state.clone();
+    let error = scenario_event::apply_event(&mut state, &cavalry).unwrap_err();
+    assert!(error.contains("minimum defense"));
+    assert_eq!(state, before);
+
+    // A pure offense send is exempt, and a force leaving exactly the minimum is legal.
+    state.military_unit4 = 0;
+    scenario_event::apply_event(&mut state, &event([300, 0, 0, 0])).unwrap();
+    state = before.clone();
+    state.military_draftees += 1;
+    scenario_event::apply_event(&mut state, &cavalry).unwrap();
+    state = before;
+    state.round_day = 2;
+    scenario_event::apply_event(&mut state, &cavalry).unwrap();
+}
+
+#[test]
+fn warships_reduce_the_garou_needed_to_break_the_target() {
+    let mut state = invasion_state();
+    state.race = "lycanthrope".into();
+    state.land_plain = 900;
+    state.prestige = 0;
+    state.morale = 90;
+    state.military_draftees = 7_000;
+    state.military_unit4 = 1_100;
+    state.resource_boats = 40.0;
+    state.resource_warships = 90.0;
+    for (ships, expected) in [(0, 45), (90, 37)] {
+        let event = serde_json::from_value(serde_json::json!({
+            "type":"invasion", "id":"garou", "hour":49, "targetLand":900, "targetDp":6000,
+            "sent":[0,0,0,1100], "warships":ships
+        }))
+        .unwrap();
+        let outcome = scenario_event::apply_event(&mut state.clone(), &event).unwrap();
+        // 1,000 Garou at 6 OP, or 834 at 7.2 OP. Each 22 converts one Werewolf.
+        assert_eq!(outcome.converted, [0, 0, expected, 0]);
+    }
+}
+
+#[test]
+fn invasion_research_uses_defender_losses_and_arrives_with_the_slowest_survivor() {
+    let mut state = invasion_state();
+    state.round_day = 1;
+    state.military_draftees = 6_750;
+    state.military_unit4 = 1_200;
+    state.resource_boats = 41.0;
+    state.hero_upgrades.push("scribes_journal".into());
+
+    // At parity the defender loses 60 acres. Scribe's Journal adds 10% to 300.
+    // Smaller hits use the 250 minimum with a half award at 60% and none below it.
+    for (land, points) in [(1_000, 330), (750, 275), (600, 138), (599, 0)] {
+        let event = serde_json::from_value(serde_json::json!({
+            "type":"invasion","id":"research","hour":49,"targetLand":land,"targetDp":1000,
+            "sent":[1,0,0,1200],"casualtiesOverride":[1,0,0,0],"landByType":{"plain":120}
+        }))
+        .unwrap();
+        let mut s = state.clone();
+        let outcome = scenario_event::apply_event(&mut s, &event).unwrap();
+        assert_eq!(outcome.research_points, points);
+        assert_eq!(outcome.research_return_hour, (points > 0).then_some(58));
+        for _ in 0..8 {
+            s = tick::tick(&s);
+        }
+        assert_eq!(s.resource_tech, 0);
+        assert_eq!(tick::post_arrival_state(&s).resource_tech, points);
+        s = tick::tick(&s);
+        assert_eq!(s.resource_tech, points);
+        assert_eq!(s.total_land(), 1_000);
+        for _ in 0..3 {
+            s = tick::tick(&s);
+        }
+        assert_eq!(s.resource_tech, points);
+    }
 }
 
 #[test]

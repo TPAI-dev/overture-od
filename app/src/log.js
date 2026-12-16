@@ -47,7 +47,7 @@ const BUILDING_DISPLAY = {
   ore_mine: "Ore Mines", lumberyard: "Lumberyards", wizard_guild: "Wizard Guilds",
   gryphon_nest: "Gryphon Nests", diamond_mine: "Diamond Mines", school: "Schools",
   factory: "Factories", shrine: "Shrines", barracks: "Barracks", dock: "Docks",
-  forest_haven: "Forest Havens", shipyard: "Shipyards",
+  shipyard: "Shipyards",
 };
 // land key → display (plural, Title Case; water is special-cased in the game's map).
 const LAND_DISPLAY = {

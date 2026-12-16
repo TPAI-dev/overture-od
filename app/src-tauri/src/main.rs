@@ -169,7 +169,7 @@ fn ruleset_json() -> Value {
         "sourceTag": ruleset.source_tag,
         "sourceCommit": ruleset.source_commit,
         "productionOverrides": ruleset.production_overrides,
-        "roundPerks": ruleset.round_perks,
+        "roundPerks": ruleset.overture_round_perks,
     })
 }
 
@@ -198,6 +198,7 @@ fn caps_json(s: &DominionState) -> Value {
         "factory": entry(s.building_factory, calc::factory_cap_count(s),
             Some(calc::factory_reduction(s) * 100.0), Some(config::FACTORY_DISCOUNT_MAX * 100.0)),
         "school": entry(s.building_school, calc::school_cap_count(s), None, None),
+        "shipyard": entry(calc::producing_shipyards(s), calc::shipyard_cap_count(s), None, None),
         "gryphon_nest": entry(s.building_gryphon_nest, calc::gryphon_nest_cap_count(s),
             Some(calc::gryphon_nest_bonus(s) * 100.0), Some(config::GRYPHON_NEST_OP_MAX * 100.0)),
     })
@@ -254,6 +255,14 @@ fn improvements_json(s: &DominionState) -> Value {
 /// Map one engine state to the app's per-hour row (field names match `mock.js`,
 /// so the engine and the preview mock are interchangeable behind `bridge.js`).
 fn row_json(s: &DominionState, hour: i64, actions: Value, exclude_strike: bool) -> Value {
+    // Balances describe this instant. Rates use the same arrivals as the upcoming tick.
+    let projected;
+    let production = if hour > 0 && s.queue.iter().any(|q| q.hours == 1) {
+        projected = engine::tick::post_arrival_state(s);
+        &projected
+    } else {
+        s
+    };
     let mult = calc::defensive_power_multiplier(s) * calc::morale_multiplier(s);
     let traw = trained_raw(s, exclude_strike);
     // Offensive power (target-less base), symmetric with the trained-DP fields.
@@ -292,8 +301,12 @@ fn row_json(s: &DominionState, hour: i64, actions: Value, exclude_strike: bool) 
         "boats": s.resource_boats,
         "warships": s.resource_warships,
         "treasureShips": s.resource_treasure_ships,
-        "warshipsPerHr": calc::warship_production(s),
-        "treasureShipsPerHr": calc::treasure_ship_production(s),
+        "inRoyalOrEliteGuard": s.in_royal_or_elite_guard,
+        "boatsProtected": calc::boats_protected(production),
+        "unprotectedBoats": calc::unprotected_boats(production),
+        "smugglingIncome": calc::smuggling_income(production),
+        "warshipsPerHr": calc::warship_production(production),
+        "treasureShipsPerHr": calc::treasure_ship_production(production),
         "hero": (!s.hero_class.is_empty()).then(|| json!({
             "class": s.hero_class,
             "level": calc::hero_level(s),
@@ -303,14 +316,14 @@ fn row_json(s: &DominionState, hour: i64, actions: Value, exclude_strike: bool) 
             "availableRenown": engine::hero::available_renown(s),
         })),
         "boatCapacity": calc::boat_capacity(s),
-        "platPerHr": calc::platinum_production(s),
-        "foodNet": calc::food_net_change(s),
-        "lumberPerHr": calc::lumber_production(s),
-        "manaPerHr": calc::mana_production(s),
-        "orePerHr": calc::ore_production(s),
-        "gemPerHr": calc::gem_production(s),
-        "techPerHr": calc::tech_production(s),
-        "boatsPerHr": calc::boat_production(s),
+        "platPerHr": calc::platinum_production(production),
+        "foodNet": calc::food_net_change(production),
+        "lumberPerHr": calc::lumber_production(production),
+        "manaPerHr": calc::mana_production(production),
+        "orePerHr": calc::ore_production(production),
+        "gemPerHr": calc::gem_production(production),
+        "techPerHr": calc::tech_production(production),
+        "boatsPerHr": calc::boat_production(production),
         "trainedRaw": traw,
         "trainedModded": traw * mult,
         "mult": mult,
@@ -422,7 +435,8 @@ fn simulate(plan: Value) -> Result<Value, String> {
     // with explicit scenario events applied after same-hour actions. The displayed ROW is then the entering state with hour H's INSTANT
     // actions replayed on top (A_H) — see the row loop below — so instant effects land in their
     // own tick; only production defers to row H+1.
-    let states = plan::run_with_events(&sc, &events)?;
+    let guard_from = plan::guard_schedule(&plan)?;
+    let states = plan::run_with_guard(&sc, &events, guard_from)?;
     if states.len() < 3 {
         return Err("engine produced too few states".into());
     }
@@ -472,6 +486,7 @@ fn simulate(plan: Value) -> Result<Value, String> {
         let entering = &states[state_idx(h)];
         let mut disp = entering.clone();
         disp.round_day = sc.round_day_for_hour(h as i64);
+        disp.in_royal_or_elite_guard = plan::guard_active(guard_from, h as i64);
         // Engine-shaped actions for hour H (already reshaped in build_scenario): protection hours
         // are sc.ticks[h-1]; the OOP hour (P+1) and post-OOP hours are sc.post_oop_ticks[h-P-1].
         let acts_h: &[Value] = if h == 0 {
@@ -496,6 +511,7 @@ fn simulate(plan: Value) -> Result<Value, String> {
             let mut boundary = states[BASE + prot].clone();
             boundary.protection_finished = true;
             boundary.round_day = entering.round_day;
+            boundary.in_royal_or_elite_guard = disp.in_royal_or_elite_guard;
             for action in &sc.oop_actions {
                 replay_action(&mut boundary, action, &mut casts);
             }
@@ -604,6 +620,7 @@ fn simulate(plan: Value) -> Result<Value, String> {
     };
     let mut oop_state = states[oop_idx].clone();
     oop_state.round_day = sc.round_day_for_hour(oop_hour as i64);
+    oop_state.in_royal_or_elite_guard = plan::guard_active(guard_from, oop_hour as i64);
     let last = row_json(&oop_state, oop_hour as i64, json!([]), exclude_strike);
     let tmod = last
         .get("trainedModded")
@@ -738,7 +755,8 @@ fn races() -> Vec<String> {
 fn meta(race: String, round_perks: Option<Vec<data::RoundPerk>>) -> Value {
     let d = data::get();
     let mut return_state = config::start_state("advanced", 0, &race);
-    return_state.round_perks = round_perks;
+    return_state.round_perks =
+        Some(round_perks.unwrap_or_else(|| d.ruleset.overture_round_perks.clone()));
     let units: Vec<Value> = d
         .races
         .get(&race)
@@ -1181,6 +1199,67 @@ mod round_perk_tests {
     }
 
     #[test]
+    fn pirates_default_applies_to_fresh_plans_and_shows_earning_boats() {
+        let mut plan = json!({
+            "race": "human",
+            "opening": {"dock": 20, "factory": 20, "farm": 85},
+            "hours": vec![json!([]); 100]
+        });
+        let trace = simulate(plan.clone()).unwrap();
+        let rows = &trace["rows"];
+        let picker = rows[0]["constructibleBuildings"].as_array().unwrap();
+        assert!(!picker.contains(&json!("gryphon_nest")));
+        assert!(!picker.contains(&json!("forest_haven")));
+        let mut invalid = plan.clone();
+        invalid["roundPerks"] = json!([{"key":"enable_building","value":"forest_haven"}]);
+        assert!(simulate(invalid).unwrap_err().contains("unavailable"));
+        assert!(picker.contains(&json!("shipyard")));
+        assert_eq!(rows[0]["caps"]["shipyard"]["capCount"], 70);
+        assert_eq!(rows[49]["treasureShips"], 20.0);
+        assert_eq!(rows[96]["smugglingIncome"], 0.0);
+        assert_eq!(rows[97]["boats"], 96.0);
+        assert_eq!(rows[97]["unprotectedBoats"], 48.0);
+        assert_eq!(rows[97]["smugglingIncome"], 144.0);
+        let income = |r: &Value| r["platPerHr"].as_i64().unwrap();
+        let wallet = |r: &Value| r["platinum"].as_i64().unwrap();
+        assert_eq!(wallet(&rows[98]) - wallet(&rows[97]), income(&rows[97]));
+
+        plan["guardFromHour"] = json!(97);
+        let guarded = simulate(plan.clone()).unwrap();
+        let g = &guarded["rows"];
+        assert_eq!(g[96]["inRoyalOrEliteGuard"], false);
+        assert_eq!(g[97]["inRoyalOrEliteGuard"], true);
+        assert_eq!(g[97]["smugglingIncome"], 0.0);
+        assert!(income(&g[97]) < income(&rows[97]) - 144);
+        assert_eq!(wallet(&g[98]) - wallet(&g[97]), income(&g[97]));
+
+        plan["opening"]["gryphon_nest"] = json!(10);
+        assert!(simulate(plan.clone()).unwrap_err().contains("gryphon_nest"));
+        plan["roundPerks"] = json!([]);
+        let legacy = simulate(plan).unwrap();
+        assert_eq!(legacy["rows"][1]["buildings"]["gryphon_nest"], 10);
+        assert_eq!(legacy["rows"][49]["treasureShips"], 0.0);
+    }
+
+    #[test]
+    fn hourly_income_uses_docks_on_their_completion_tick() {
+        let mut plan = json!({
+            "race": "human", "opening": {"farm": 120, "dock": 20},
+            "hours": vec![json!([]); 112]
+        });
+        plan["hours"][96] = json!([{"type":"construct","building":"dock","n":10}]);
+        let trace = simulate(plan).unwrap();
+        let rows = &trace["rows"];
+        assert_eq!(rows[107]["boatsPerHr"], 1.0);
+        assert_eq!(rows[108]["boatsPerHr"], 1.5);
+        assert_eq!(rows[108]["boatsProtected"], 72);
+        assert_eq!(
+            rows[109]["platinum"].as_i64().unwrap() - rows[108]["platinum"].as_i64().unwrap(),
+            rows[108]["platPerHr"].as_i64().unwrap()
+        );
+    }
+
+    #[test]
     fn seasonal_buildings_share_terrain_and_production_with_replay() {
         let defaults = meta("merfolk".into(), None);
         assert_eq!(defaults["buildingLand"]["shrine"], "water");
@@ -1191,11 +1270,9 @@ mod round_perk_tests {
             "opening": {"shrine": 15, "factory": 20, "shipyard": 5},
             "hours": [[{"type":"construct","building":"shipyard","n":3}], []]
         });
+        plan["roundPerks"] = json!([]);
         assert!(simulate(plan.clone()).unwrap_err().contains("shipyard"));
-        plan["roundPerks"] = json!([
-            {"key":"enable_building","value":"shipyard"},
-            {"key":"treasure_hunts","value":1}
-        ]);
+        plan.as_object_mut().unwrap().remove("roundPerks");
         let rows = simulate(plan).unwrap()["rows"].clone();
         assert!(rows[0]["constructibleBuildings"]
             .as_array()
@@ -1358,7 +1435,7 @@ mod round_perk_tests {
     }
 
     #[test]
-    fn normal_protection_does_not_apply_live_round_perks() {
+    fn normal_protection_uses_pirates_rules_without_investment_bonus() {
         let out = simulate(json!({
             "race": "human",
             "opening": { "home": 200, "farm": 150 },
@@ -1371,7 +1448,7 @@ mod round_perk_tests {
         );
         assert_eq!(out["ruleset"]["round"], 53);
         assert_eq!(out["ruleset"]["sourceTag"], "1.53.0");
-        assert_eq!(out["ruleset"]["roundPerks"], json!([]));
+        assert_eq!(out["ruleset"]["roundPerks"].as_array().unwrap().len(), 4);
     }
 }
 

@@ -1,3 +1,4 @@
+import { prepareSeason, samePerks } from "./season.js";
 import { engine } from "./bridge.js";
 import { Spine } from "./spine.js";
 import { Charts } from "./charts.js";
@@ -153,7 +154,7 @@ async function loadMeta(race) {
   if (badge && meta.ruleset) {
     badge.textContent = `R${meta.ruleset.round}${plan.roundPerks ? " *" : ""}`;
     const overrides = Object.values(meta.ruleset.productionOverrides || {});
-    badge.title = `Ruleset ${meta.ruleset.id}${plan.roundPerks ? " · custom round perks" : ""} · game source ${meta.ruleset.sourceTag} · ${meta.ruleset.sourceCommit}${overrides.length ? ` · live overrides: ${overrides.join("; ")}` : ""}`;
+    badge.title = `Ruleset ${meta.ruleset.id}${plan.roundPerks ? " · custom round perks" : " · Pirates Test Round"} · game source ${meta.ruleset.sourceTag} · ${meta.ruleset.sourceCommit}${overrides.length ? ` · live overrides: ${overrides.join("; ")}` : ""}`;
   }
 }
 
@@ -238,10 +239,27 @@ async function init() {
   await loadMeta(plan.race);
   editor = createEditor({
     getPlan: () => plan, getTrace: () => trace, getMeta: () => meta,
-    async setRoundPerks(perks) {
-      recordUndo("roundPerks");
-      if (JSON.stringify(perks) === JSON.stringify(meta.ruleset.roundPerks || [])) delete plan.roundPerks;
-      else plan.roundPerks = perks;
+    async setRules(changes, label) {
+      // Imported plans may rely on custom buildings, dates or ranges. Check the
+      // replay before changing the current plan or its undo history.
+      const original = plan;
+      const proposed = { ...plan, ...changes };
+      if (proposed.roundPerks && samePerks(proposed.roundPerks, meta.ruleset.roundPerks)) {
+        delete proposed.roundPerks;
+      }
+      if (proposed.guardFromHour == null) {
+        delete proposed.guardFromHour;
+        delete proposed.guardType;
+      }
+      try {
+        await engine.simulate(proposed);
+      } catch (error) {
+        toastText(`Rules unchanged. ${error.message || error}`, "warn");
+        return;
+      }
+      if (plan !== original) return;
+      recordUndo(label);
+      plan = proposed;
       await loadMeta(plan.race);
       await recompute(0);
     },
@@ -418,13 +436,20 @@ async function offerRestore() {
 // Load a saved/imported build: swap the plan, resync the topbar inputs + race meta,
 // and re-simulate from a clean playhead (editHour=null → no wake flash).
 async function applyPlan(p, opts = {}) {
+  if (!Array.isArray(p.hours)) p.hours = [];
+  while (p.hours.length < DEFAULT_HOURS) p.hours.push([]); // extend to the post-OOP horizon
+  p.opening = p.opening || {};
+  if (!Array.isArray(p.oopActions)) p.oopActions = [];
+  if (!Array.isArray(p.events)) p.events = [];
+  const seasonNotice = prepareSeason(p, meta.ruleset.roundPerks);
+  try {
+    await engine.simulate(p);
+  } catch (error) {
+    toastText(`Could not open build. ${error.message || error}`, "warn");
+    return;
+  }
   if (opts.history !== false) recordUndo("replace"); // snapshot the outgoing build so a load/reset/import is undoable
   plan = p;
-  if (!Array.isArray(plan.hours)) plan.hours = [];
-  while (plan.hours.length < DEFAULT_HOURS) plan.hours.push([]); // extend to the post-OOP horizon
-  plan.opening = plan.opening || {};
-  if (!Array.isArray(plan.oopActions)) plan.oopActions = [];
-  if (!Array.isArray(plan.events)) plan.events = [];
   $("#raceSelect").value = plan.race;
   $("#dpInput").value = plan.dpTarget;
   syncDpExcludeStrike();
@@ -433,6 +458,7 @@ async function applyPlan(p, opts = {}) {
   playhead = 0;
   prev = null;
   await recompute();
+  if (seasonNotice) toastText(seasonNotice, "warn");
   setPlayhead(0);
 }
 
@@ -718,7 +744,10 @@ function stateBlock(r, isFinal) {
   ].filter(([, count, rate]) => count || rate);
   const shipCount = (n) => (n || 0).toLocaleString("en-US", { maximumFractionDigits: 3 });
   html += group("production / hr", [
-    ["platinum", int(r.platPerHr)], ["food net", int(r.foodNet)],
+    ["platinum", int(r.platPerHr)],
+    ...(r.inRoyalOrEliteGuard ? [[plan.guardType === "elite" ? "Elite Guard" : "Royal Guard", "active", true]] : []),
+    ...(r.smugglingIncome > 0 ? [["smuggling (base)", "+" + shipCount(r.smugglingIncome), true]] : []),
+    ["food net", int(r.foodNet)],
     ["lumber", int(r.lumberPerHr), true],
     ...(showResource("ore") ? [["ore", int(r.orePerHr), true]] : []),
     ["mana", int(r.manaPerHr), true], ["gems", int(r.gemPerHr || 0), true],
@@ -732,11 +761,15 @@ function stateBlock(r, isFinal) {
     ["research", int(r.tech || 0)],
     ["prestige", int(r.prestige || 0), true],
     ...fleets.map(([name, count]) => [name, shipCount(count), true]),
+    ...(r.boats || r.unprotectedBoats ? [
+      ["dock protection", shipCount(r.boatsProtected), true],
+      ["unprotected incl. away", shipCount(r.unprotectedBoats), true],
+    ] : []),
     ...(r.treasureHunt?.returnHour ? [["treasure hunt", `returns H${int(r.treasureHunt.returnHour)}`, true]] : []),
   ]);
   if (r.spells.length) html += `<div class="stat-group"><h3>active spells</h3><div class="spellbar">${r.spells.map((s) => `<span class="spell"><span class="dot" style="background:${col.mana}"></span>${s.key.replace("_", " ")} ${s.dur}h</span>`).join("")}</div></div>`;
   if ((r.events || []).length) html += `<div class="stat-group"><h3>scenario events</h3><div class="event-readout">${r.events.map((event) => event.type === "invasion"
-    ? `<div><b>invasion</b> · ${int(event.landTotal)} acres${event.warshipsSent ? ` · ${int(event.warshipsSent)} warships` : ""} · ${int((event.casualties || []).reduce((a, n) => a + n, 0))} casualties${event.landReturnHour ? ` · land H${event.landReturnHour}` : ""}</div>`
+    ? `<div><b>invasion</b> · ${int(event.landTotal)} acres${event.warshipsSent ? ` · ${int(event.warshipsSent)} warships` : ""} · ${int((event.casualties || []).reduce((a, n) => a + n, 0))} casualties${event.landReturnHour ? ` · land H${event.landReturnHour}` : ""}${event.researchPoints ? ` · ${int(event.researchPoints)} research H${int(event.researchReturnHour)}` : ""}</div>`
     : `<div><b>prestige</b> · ${event.prestige >= 0 ? "+" : ""}${int(event.prestige)}</div>`).join("")}</div></div>`;
   return html;
 }
@@ -799,7 +832,7 @@ function employmentBlock(r) {
 
 // "N buildings from cap" for the ratio-of-land capped buildings (#new). Only buildings
 // you've actually invested in are shown — cap headroom is meaningless at zero.
-const CAP_LABELS = { guard_tower: "guard tower", gryphon_nest: "gryphon nest", smithy: "smithy", factory: "factory", school: "school" };
+const CAP_LABELS = { guard_tower: "guard tower", shipyard: "shipyard (incl. queued)", gryphon_nest: "gryphon nest", smithy: "smithy", factory: "factory", school: "school" };
 // Caps are framed the way players think of them: a building's share of land (GT caps at
 // 20% of land, smithy 18%, factory 10%, school 50%) — i.e. "now% / cap%", not the bonus %.
 function capsBlock(r) {

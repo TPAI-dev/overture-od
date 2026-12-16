@@ -1,3 +1,4 @@
+import { disablesNests, usesNests } from "./season.js";
 // editor.js — the action console. A tabbed modal exposing every legal action for a
 // given hour, with EXACT resource-constraint enforcement.
 //
@@ -522,14 +523,17 @@ export function createEditor(deps) {
     tower: "+25 mana/hr", temple: "+pop growth", wizard_guild: "+5 mana/hr · wizards",
     ore_mine: "+60 ore/hr", gryphon_nest: "+offense",
     guard_tower: "+defense", factory: "cheaper build/rezone", shrine: "skill bonuses and points per level", barracks: "military housing",
-    lumberyard: "+50 lumber/hr", forest_haven: "+25 lumber/hr · fireball protection",
-    shipyard: "readies warships, including while building",
+    lumberyard: "+50 lumber/hr",
+    shipyard: "readies 0.025 warships/hr even while building · 20% land cap",
     diamond_mine: "+15 gems/hr", school: "+research points", dock: "+food · boats",
   };
   function renderOpening() {
     const pln = plan();
     pln.opening = pln.opening || {};
     const perks = pln.roundPerks || meta().ruleset?.roundPerks || [];
+    const defaults = meta().ruleset.roundPerks;
+    const smuggling = (p) => p.key === "unprotected_boat_platinum_production";
+    const income = perks.find(smuggling) || defaults.find(smuggling);
     const shipyards = (p) => p.key === "enable_building" && p.value === "shipyard";
     const hunts = (p) => p.key === "treasure_hunts";
     const huntOrders = pln.hours.some((acts) => acts?.some((a) => a.type === "treasure_hunt"));
@@ -555,9 +559,21 @@ export function createEditor(deps) {
       <div class="ed-form">
         <div class="ed-open-note">Place 1 to 350 free buildings on their required terrain. Shrines use your home terrain. Unused acres stay <b>barren ${homeLand()}</b>. Later construction costs platinum and lumber and takes 12 hours.</div>
         <div class="ed-season">
-          <span class="ed-tpl-cap">Seasonal rules</span>
+          <span class="ed-tpl-cap">${pln.roundPerks ? "Custom rules" : "Pirates Test Round"}</span>
+          ${pln.roundPerks ? '<button type="button" class="ed-tpl-btn" id="seasonReset">Use Pirates defaults</button>' : ""}
+          <label><input type="checkbox" id="seasonNests" ${perks.some(disablesNests) ? "" : "checked"}> Gryphon Nests</label>
           <label><input type="checkbox" id="seasonShipyards" ${perks.some(shipyards) ? "checked" : ""} > Shipyards</label>
-          <label><input type="checkbox" id="seasonTreasure" ${perks.some(hunts) ? "checked" : ""}> Treasure hunts (factories ready ships)</label>
+          <label><input type="checkbox" id="seasonTreasure" ${perks.some(hunts) ? "checked" : ""}> Treasure hunts</label>
+          <label><input type="checkbox" id="seasonSmuggling" ${perks.some(smuggling) ? "checked" : ""}> Smuggling · ${esc(String(income.value))} platinum per unprotected boat from day ${int(income.fromDay ?? income.from_day ?? 1)}</label>
+        </div>
+        <div class="ed-open-note" id="nestNote" hidden>Remove Gryphon Nests and their orders before switching to Pirates rules.</div>
+        <div class="ed-season">
+          <label>Guard <select class="ed-guard-choice" id="guardType">
+            <option value="royal" ${pln.guardType !== "elite" ? "selected" : ""}>Royal · 60%</option>
+            <option value="elite" ${pln.guardType === "elite" ? "selected" : ""}>Elite · 75%</option>
+          </select></label>
+          <label>Active from hour <input id="guardFromHour" class="ed-guard-hour" type="number" min="49" step="1" placeholder="off" value="${esc(String(pln.guardFromHour ?? ""))}"></label>
+          <span class="ed-tpl-cap">H49 or later · 2% base tax · no smuggling</span>
         </div>
         ${huntOrders ? '<div class="ed-open-note">Remove treasure hunts before disabling them.</div>' : ''}
         <div class="ed-open-note" id="shipNote" hidden>${shipyardsDisabled ? "This plan disables shipyards." : "Remove shipyards and warship orders before turning off shipyards."}</div>
@@ -576,20 +592,42 @@ export function createEditor(deps) {
         <div class="ed-feedback" id="opFb"></div>
         <button class="ed-add" id="edToFirst">go to hour 01 ▸</button>
       </div>`;
-    const toggle = (selector, matches, perk) => {
-      root.querySelector(selector).onchange = async (event) => {
+    const guard = root.querySelector("#guardFromHour");
+    const guardType = root.querySelector("#guardType");
+    const updateRules = async (changes, label) => {
+      root.querySelectorAll(".ed-season input, .ed-season button, .ed-season select")
+        .forEach((control) => control.disabled = true);
+      await deps.setRules(changes, label);
+      if (hour === 0 && !root.hidden) renderOpening();
+    };
+    guard.onchange = async () => {
+      if (!guard.reportValidity()) return;
+      await updateRules({ guardFromHour: guard.value ? guard.valueAsNumber : null, guardType: guardType.value }, "guard");
+    };
+    guardType.onchange = () => {
+      if (guard.value) guard.onchange();
+      else guard.focus();
+    };
+    const resetSeason = root.querySelector("#seasonReset");
+    if (resetSeason) resetSeason.onclick = () => updateRules({ roundPerks: defaults }, "roundPerks");
+    const toggle = (selector, matches, inverted = false) => {
+      root.querySelector(selector).onchange = (event) => {
         const next = perks.filter((p) => !matches(p));
-        if (event.target.checked) next.push(perk);
-        root.querySelectorAll(".ed-season input").forEach((input) => input.disabled = true);
-        await deps.setRoundPerks(next);
-        if (plan() === pln && hour === 0 && !root.hidden) renderOpening();
+        if (event.target.checked !== inverted) next.push(defaults.find(matches));
+        return updateRules({ roundPerks: next }, "roundPerks");
       };
     };
-    toggle("#seasonShipyards", shipyards, { key: "enable_building", value: "shipyard" });
-    toggle("#seasonTreasure", hunts, { key: "treasure_hunts", value: 1 });
+    toggle("#seasonShipyards", shipyards);
+    toggle("#seasonTreasure", hunts);
+    toggle("#seasonNests", disablesNests, true);
+    toggle("#seasonSmuggling", smuggling);
     root.querySelector("#seasonTreasure").disabled = perks.some(hunts) && huntOrders;
     const sync = () => {
       const t = total(), barren = 350 - t;
+      const nests = usesNests(pln);
+      root.querySelector("#seasonNests").disabled = nests;
+      root.querySelector("#nestNote").hidden = !nests;
+      if (resetSeason) resetSeason.disabled = nests;
       const locked = shipyardsDisabled || (perks.some(shipyards) && (cur("shipyard") > 0 || shipOrders));
       root.querySelector("#seasonShipyards").disabled = locked;
       root.querySelector("#shipNote").hidden = !locked;
@@ -1393,14 +1431,14 @@ export function createEditor(deps) {
           ${numField("evTargetLand", "target land", targetLand, "--c-land")}
           ${numField("evTargetDp", "target DP", targetDp, "--c-dp")}
         </div>
-        ${showWarships ? `<div class="ed-grid1">${numField("evWarships", `warships · ${int(readyWarships)} ready`, inv?.warships || 0, "--c-land")}</div>` : ""}
+        ${showWarships ? `<div class="ed-grid1">${numField("evWarships", `warships · ${int(readyWarships)} ready · +2% OP per 1% of land, up to 40%`, inv?.warships || 0, "--c-land")}</div>` : ""}
         <div class="event-units">${units.map((unit, idx) => `<label class="event-unit">
           <span><b>${esc(unit.name)}</b><small>${unit.offense || 0}o/${unit.defense || 0}d · ${unit.returnHours || 12}h return${needsBoat(unit, idx) ? "" : " · no boat"}</small></span>
           <input class="ev-sent" id="evSent${idx + 1}" type="number" min="0" inputmode="numeric" value="${sent[idx] | 0}" aria-label="${esc(unit.name)} sent">
           <em>${int(military["u" + (idx + 1)] || 0)} home</em>
         </label>`).join("")}</div>
         <button class="event-fill" id="eventFillArmy" type="button">fill strongest boat-capped offense</button>
-        <div class="ed-note">The exact preview also enforces 80 morale, the 40%-home rule, and the 5:4 OP-to-home-DP ceiling.</div>
+        <div class="ed-note">Requires 80 morale, minimum home defense on day 1, 40% at home and a 5:4 OP ceiling. Research assumes a fresh target.</div>
       </div>
 
       <div class="event-section">
@@ -1531,7 +1569,7 @@ export function createEditor(deps) {
         const effects = (out.appliedEffects || []).map((key) => (meta().spells || []).find((spell) => spell.key === key)?.name || key.replace(/_/g, " "));
         preview.innerHTML = `<div class="event-ok-head"><span>✓ successful simulation</span><b>${int(out.op)} OP &gt; ${int(out.targetDp)} DP</b></div>
           <div class="event-metrics"><span><b>${int(casualtyTotal)}</b> casualties</span><span><b>${popText}</b></span><span><b>${landArrival}</b></span></div>
-          <div class="event-return">${out.warshipsSent ? `${int(out.warshipsSent)} warships · ` : ""}${convertedTotal > 0 ? `${int(convertedTotal)} converted · ` : ""}${returns || "no troop survivors"}${out.prestigeReturnHour ? ` · ${int(out.prestige)} prestige H${out.prestigeReturnHour}` : ""}${effects.length ? ` · applies ${effects.map(esc).join(", ")}` : ""}</div>`;
+          <div class="event-return">${out.warshipsSent ? `${int(out.warshipsSent)} warships · ` : ""}${convertedTotal > 0 ? `${int(convertedTotal)} converted · ` : ""}${returns || "no troop survivors"}${out.researchPoints ? ` · ${int(out.researchPoints)} research H${int(out.researchReturnHour)}` : ""}${out.prestigeReturnHour ? ` · ${int(out.prestige)} prestige H${out.prestigeReturnHour}` : ""}${effects.length ? ` · applies ${effects.map(esc).join(", ")}` : ""}</div>`;
         lastDraft = draft; add.disabled = false; add.onclick = () => lastDraft && commitEvent(lastDraft);
       } catch (error) {
         if (mine !== previewSerial) return;

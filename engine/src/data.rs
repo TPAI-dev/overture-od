@@ -198,17 +198,22 @@ pub struct HeroData {
 #[derive(serde::Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RoundPerk {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "perk_name")]
     pub name: String,
     pub key: String,
     pub value: PerkValue,
     /// `Some("good")` / `Some("evil")` or `None` for every race.
     #[serde(default)]
     pub alignment: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "from_day")]
     pub from_day: Option<i64>,
-    #[serde(default)]
+    #[serde(default, alias = "until_day")]
     pub until_day: Option<i64>,
+}
+
+// The API may explicitly set the optional display name to null.
+fn perk_name<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(input)?.unwrap_or_default())
 }
 
 /// Building switches carry a building key. The API also emits numeric values as text.
@@ -264,6 +269,8 @@ pub struct RulesetConfig {
     pub production_overrides: HashMap<String, String>,
     #[serde(default)]
     pub round_perks: Vec<RoundPerk>,
+    #[serde(default)]
+    pub overture_round_perks: Vec<RoundPerk>,
 }
 
 pub fn round_perks() -> &'static [RoundPerk] {

@@ -39,6 +39,7 @@ fn add_resource(s: &mut DominionState, key: &str, amount: i64) {
         "building_barracks" => s.building_barracks += amount,
         "building_dock" => s.building_dock += amount,
         "building_shipyard" => s.building_shipyard += amount,
+        "resource_tech" => s.resource_tech += amount,
         "resource_ore" => s.resource_ore += amount,
         "resource_gems" => s.resource_gems += amount,
         "resource_lumber" => s.resource_lumber += amount,
@@ -59,12 +60,9 @@ fn add_resource(s: &mut DominionState, key: &str, amount: i64) {
     }
 }
 
-/// Advance one tick (one game hour). Pure: returns the next state.
-pub fn tick(s: &DominionState) -> DominionState {
-    // 1. Resolve arriving queue entries (hours==1) into a working state; decrement
-    //    the rest. Arrived buildings become "built" (no longer constructing).
+/// Resolve arrivals and decrement outstanding queues before hourly production.
+pub fn post_arrival_state(s: &DominionState) -> DominionState {
     let mut sc = s.clone();
-    crate::hero::sync_daily_rewards(&mut sc);
     let mut next_queue = Vec::with_capacity(s.queue.len());
     for q in &s.queue {
         if q.hours == 1 {
@@ -76,6 +74,13 @@ pub fn tick(s: &DominionState) -> DominionState {
         }
     }
     sc.queue = next_queue;
+    sc
+}
+
+/// Advance one tick (one game hour). Pure: returns the next state.
+pub fn tick(s: &DominionState) -> DominionState {
+    let mut sc = post_arrival_state(s);
+    crate::hero::sync_daily_rewards(&mut sc);
 
     // 2. Compute growth & production on the post-arrival state.
     let peasant_g = calc::peasant_growth(&sc);

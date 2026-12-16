@@ -15,7 +15,7 @@ const BUILDING_LAND = {
   tower: "swamp", wizard_guild: "swamp", temple: "swamp",
   ore_mine: "mountain", gryphon_nest: "mountain",
   guard_tower: "hill", factory: "hill", barracks: "hill",
-  lumberyard: "forest", forest_haven: "forest",
+  lumberyard: "forest",
   diamond_mine: "cavern", school: "cavern", dock: "water", shipyard: "water",
 };
 // Browser preview only. The desktop app reads this roster from engine::data.
@@ -55,7 +55,12 @@ export const PREVIEW_RULESET = {
   "sourceTag": "1.53.0",
   "sourceCommit": "143f0b16b3724307b790796f732bd5093ce103d6",
   "productionOverrides": {},
-  "roundPerks": []
+  "roundPerks": [
+    { key: "disable_building", value: "gryphon_nest" },
+    { key: "enable_building", value: "shipyard" },
+    { key: "unprotected_boat_platinum_production", value: 3, fromDay: 3 },
+    { key: "treasure_hunts", value: 1 },
+  ]
 };
 // Human units: preview-only stats plus exact invasion return hours.
 const UNIT = {
@@ -112,7 +117,13 @@ export function meta(race) {
 
 export function simulate(plan) {
   const { buildingLand, homeLand, boatCapacity: baseBoatCapacity } = meta(plan.race);
-  const perks = plan.roundPerks || PREVIEW_RULESET.roundPerks;
+  const perks = plan.roundPerks ?? PREVIEW_RULESET.roundPerks;
+  if (perks.some((p) => p.key === "enable_building" && String(p.value).trim() === "forest_haven")) {
+    throw new Error("Forest Havens are unavailable in Round 53");
+  }
+  if (plan.guardFromHour != null && (!Number.isSafeInteger(plan.guardFromHour) || plan.guardFromHour < OOP_HOUR)) {
+    throw new Error("guardFromHour must be an integer starting at hour 49 or later");
+  }
   const alignment = GOOD_RACES.has(plan.race || "human") ? "good" : "evil";
   // Late starts advance after each full day. On-time plans use the round clock.
   const daysLate = Math.max(0, plan.daysLate | 0);
@@ -122,13 +133,13 @@ export function simulate(plan) {
   const activePerks = (hour) => {
     const day = roundDay(hour);
     return perks.filter((p) => (p.alignment == null || p.alignment === alignment)
-      && (p.fromDay == null || p.fromDay <= day) && (p.untilDay == null || day <= p.untilDay));
+      && (p.fromDay ?? p.from_day ?? 1) <= day && day <= (p.untilDay ?? p.until_day ?? Infinity));
   };
   const constructibleAt = (hour) => {
     const active = activePerks(hour);
     const has = (key, building) => active.some((p) => p.key === key && String(p.value).trim() === building);
     return Object.keys(buildingLand).filter((b) => !has("disable_building", b)
-      && ((b !== "forest_haven" && b !== "shipyard") || has("enable_building", b)));
+      && (b !== "shipyard" || has("enable_building", b)));
   };
   const land = Object.fromEntries(LAND_TYPES.map((t) => [t, t === homeLand ? 350 : 0]));
   const b = Object.fromEntries([...Object.keys(BUILDING_LAND), "home", "shrine"].map((k) => [k, 0]));
@@ -151,10 +162,8 @@ export function simulate(plan) {
   const techs = [];
   const improvements = Object.fromEntries(IMPROVEMENT_KEYS.map((key) => [key, 0]));
   let warships = 0, treasureShips = 0;
-  const boatCapacity = () => baseBoatCapacity + techs.reduce(
-    (total, key) => total + (TECH_BY_KEY.get(key)?.perks?.boat_capacity || 0),
-    0
-  );
+  const techPerk = (perk) => techs.reduce((sum, key) => sum + (TECH_BY_KEY.get(key)?.perks?.[perk] || 0), 0);
+  const boatCapacity = () => baseBoatCapacity + techPerk("boat_capacity");
   const spells = {};            // key -> remaining hours
   const queue = [];             // {arrive, kind, ...}
   const rows = [];
@@ -180,7 +189,9 @@ export function simulate(plan) {
   const constructingTotal = () => queue.filter((q) => q.kind === "build").reduce((a, q) => a + q.n, 0);
   const constructingOn = (lt) => queue.filter((q) => q.kind === "build" && buildingLand[q.building] === lt).reduce((a, q) => a + q.n, 0);
   const ready = (capacity, stock) => Math.max(0, Math.min(Math.floor(capacity) - stock, 0.025 * capacity));
-  const warshipsPerHr = () => ready(Math.min(totalLand() * 0.20, b.shipyard + queue.filter((q) => q.kind === "build" && q.building === "shipyard").reduce((n, q) => n + q.n, 0)), warships);
+  const producingShipyards = () => b.shipyard + queue.reduce(
+    (n, q) => q.kind === "build" && q.building === "shipyard" ? n + q.n : n, 0);
+  const shipyardLimit = () => totalLand() / 5;
   const huntsEnabled = (hour) => activePerks(hour).some((p) => p.key === "treasure_hunts");
   let huntReturn = 0, sentOnHunt = 0;
   const huntStatus = (hour) => {
@@ -192,8 +203,6 @@ export function simulate(plan) {
       estimate: { ships: hour + 12 === huntReturn ? sentOnHunt : Math.floor(treasureShips) },
     };
   };
-  const treasureShipsPerHr = () => huntsEnabled(currentHour)
-    ? ready(Math.min(totalLand() * 0.10, b.factory), treasureShips) : 0;
   const barren = () => totalLand() - totalB() - constructingTotal();
   // NOTE: distinct from the module-level rceil (used by training/casualty rounding) — this is
   // the engine's exact discount rounding. Named apart so it cannot shadow that one.
@@ -269,6 +278,7 @@ export function simulate(plan) {
       smithy: e(b.smithy, capCount(2, 0.36), Math.min((b.smithy / land) * 2, 0.36) * 100, 36),
       factory: e(b.factory, capCount(5, 0.5), Math.min((b.factory / land) * 5, 0.5) * 100, 50),
       school: e(b.school, Math.floor(0.5 * land), null, null),
+      shipyard: e(producingShipyards(), Math.ceil(shipyardLimit()), null, null),
       gryphon_nest: e(b.gryphon_nest, capCount(1.6, 0.32), Math.min((b.gryphon_nest / land) * 1.6, 0.32) * 100, 32),
     };
   }
@@ -296,12 +306,9 @@ export function simulate(plan) {
 
   function snapshot(hour) {
     const unitNeedsBoat = [true, true, true, true];
-    const platHr = r((b.alchemy * 45 + employed() * 2.7) * (1 + scienceBonus() + (spells.midas_touch > 0 ? 0.1 : 0)));
-    const foodGross = r(b.farm * 80 * (1 + harborBonus() + (spells.gaias_watch > 0 ? 0.1 : 0)));
     const aw = away();
     const popMil = draftees + mil.u1 + mil.u2 + mil.u3 + mil.u4 + aw.total;
     const population = peasants + popMil;
-    const foodNet = foodGross - r(population * 0.25) - r(food * 0.01);
     const freeLandByType = Object.fromEntries(LAND_TYPES.map((t) => [t, land[t] - builtOn(t) - constructingOn(t)]));
     return {
       hour, roundDay: roundDay(hour), rem: 48 - hour,
@@ -309,9 +316,7 @@ export function simulate(plan) {
       peasants, draftees, population, populationMilitary: popMil, maxPop: maxPop(), employed: employed(), jobs: jobs(),
       platinum: plat, food, lumber, ore, mana, gems, tech, boats, boatCapacity: boatCapacity(),
       treasureHunt: huntStatus(hour),
-      warships, treasureShips, warshipsPerHr: warshipsPerHr(), treasureShipsPerHr: treasureShipsPerHr(),
-      platPerHr: r(platHr), foodNet, lumberPerHr: b.lumberyard * 50 + b.forest_haven * 25, manaPerHr: r((b.tower * 25 + b.wizard_guild * 5) * (1 + spiresBonus())), orePerHr: b.ore_mine * 60 * (spells.mining_strength > 0 ? 1.1 : 1),
-      gemPerHr: b.diamond_mine * 15, techPerHr: techPerHr(), boatsPerHr: b.dock / 20 * (1 + harborBoatBonus()),
+      warships, treasureShips,
       trainedRaw: trainedRaw(), trainedModded: trainedRaw() * mult(), mult: mult(),
       trainedOpRaw: trainedOpRaw(), trainedOpModded: trainedOpRaw() * opMult(), opMult: opMult(),
       unitStrike: [1, 2, 3, 4].map(isStrike),
@@ -330,8 +335,40 @@ export function simulate(plan) {
     };
   }
 
+  // Keep action balances on the displayed row. The tick resolves arrivals before
+  // pricing production, including docks, factories and newly available land.
+  function startTick(hour) {
+    const row = snapshot(hour);
+    if (hour > 0) applyArrivals(hour + 1);
+    const inRoyalOrEliteGuard = plan.guardFromHour != null && hour >= plan.guardFromHour;
+    const boatsProtected = rceil(b.dock * (2.25 + 0.05 * row.roundDay) * (1 + harborBoatBonus()));
+    const returning = queue.reduce((sum, q) => q.kind === "boats" ? sum + q.n : sum, 0);
+    const unprotectedBoats = round4(Math.max(0, boats + returning - boatsProtected));
+    const rate = inRoyalOrEliteGuard || (!daysLate && hour < OOP_HOUR) ? 0 : activePerks(hour)
+      .filter((p) => p.key === "unprotected_boat_platinum_production" && Number.isFinite(Number(p.value)))
+      .reduce((sum, p) => sum + Number(p.value), 0);
+    const smugglingIncome = unprotectedBoats * rate;
+    const guardTax = inRoyalOrEliteGuard ? (2 + techPerk("guard_tax")) / 100 : 0;
+    const raw = b.alchemy * 45 + employed() * 2.7 + smugglingIncome;
+    const multiplier = 1 + scienceBonus() + (spells.midas_touch > 0 ? 0.1 : 0) + techPerk("platinum_production") / 100 - guardTax;
+    const foodGross = r(b.farm * 80 * (1 + harborBonus() + (spells.gaias_watch > 0 ? 0.1 : 0)));
+    const population = peasants + draftees + mil.u1 + mil.u2 + mil.u3 + mil.u4 + away().total;
+    return {
+      ...row, inRoyalOrEliteGuard, boatsProtected, unprotectedBoats, smugglingIncome,
+      platPerHr: Math.floor(Math.round(raw * multiplier * 1e10) / 1e10),
+      boatsPerHr: round4(b.dock / 20 * (1 + harborBoatBonus() + techPerk("boat_production") / 100)),
+      warshipsPerHr: round4(ready(Math.min(shipyardLimit(), producingShipyards()), warships)),
+      treasureShipsPerHr: huntsEnabled(hour) ? round4(ready(Math.min(totalLand() / 10, b.factory), treasureShips)) : 0,
+      foodNet: foodGross - r(population * 0.25) - r(food * 0.01),
+      lumberPerHr: b.lumberyard * 50,
+      manaPerHr: r((b.tower * 25 + b.wizard_guild * 5) * (1 + spiresBonus())),
+      orePerHr: r(b.ore_mine * 60 * (spells.mining_strength > 0 ? 1.1 : 1)),
+      gemPerHr: b.diamond_mine * 15, techPerHr: techPerHr(),
+    };
+  }
+
   peasants = Math.max(0, maxPop() - draftees);
-  { const r0 = snapshot(0); r0.enter = { mana, dailyPlatinum: dailyPlat, dailyLand: dailyLand, peasants, discountedLand }; rows.push(r0); }
+  { const r0 = startTick(0); r0.enter = { mana, dailyPlatinum: dailyPlat, dailyLand: dailyLand, peasants, discountedLand }; rows.push(r0); }
 
   function applyArrivals(h) {
     // Arrivals are part of the entering wallet for this hour.
@@ -343,6 +380,7 @@ export function simulate(plan) {
       else if (q.kind === "espionage") mil[q.unit] += q.n;
       else if (q.kind === "prestige") prestige += q.n;
       else if (q.kind === "boats") boats += q.n;
+      else if (q.kind === "research") tech += q.n;
       else if (q.kind === "cargo") { ore += q.n * 30; lumber += q.n * 25; gems += q.n * 60; }
     }
     for (let i = queue.length - 1; i >= 0; i--) if (queue[i].arrive === h) queue.splice(i, 1);
@@ -354,7 +392,6 @@ export function simulate(plan) {
     // Daily plat/land bonus resets every game-day (hours 1, 25, 49, 73, 97 …) — continues
     // past OOP, mirroring the engine's post_oop_tick (preview-approximate).
     if (h % 24 === 1) { dailyPlat = false; dailyLand = false; }
-    applyArrivals(h);
     const acts = (plan.hours && plan.hours[h - 1]) || [];
     // Capture the ENTERING wallet (E_H) the log exporter re-gates from, BEFORE this hour's
     // instant actions mutate the pools (mana / daily-claim flags / peasants).
@@ -474,7 +511,9 @@ export function simulate(plan) {
       if (!sent.some((n) => n > 0)) throw new Error("invasion must send at least one troop");
       const targetLand = ev.targetLand | 0, targetDp = Math.max(750, 10 * targetLand - 3250, +ev.targetDp || 0);
       const ratio = targetLand / Math.max(1, totalLand());
-      if (ratio < 0.4 || ratio > 2.5) throw new Error("target is outside the legal invasion range");
+      const guarded = plan.guardFromHour != null && h >= plan.guardFromHour;
+      const minRange = guarded ? (plan.guardType === "elite" ? 0.75 : 0.60) : 0.4;
+      if (ratio < minRange || ratio > 1 / minRange) throw new Error("target is outside the legal invasion range");
       const boatUnits = sent.reduce((a, n) => a + n, 0);
       if (boatUnits > Math.floor(boats) * boatCapacity()) throw new Error("not enough boats to carry the requested invasion army");
       if (morale < 80) throw new Error(`invasion requires at least 80 morale; the dominion has ${morale}`);
@@ -487,6 +526,9 @@ export function simulate(plan) {
       const defenseMult = mult();
       const sentDp = sent.reduce((sum, n, i) => sum + n * UNIT[i + 1].def, 0) * defenseMult;
       const currentHomeDp = (draftees + trainedRaw()) * defenseMult;
+      if (roundDay(h) === 1 && sentDp > 0 && currentHomeDp - sentDp < Math.max(750, 10 * totalLand() - 3250)) {
+        throw new Error("day 1 invasions must leave the minimum defense at home");
+      }
       const returningDp = [1, 2, 3, 4].reduce((sum, slot) => sum + away()["u" + slot] * UNIT[slot].def, 0) * defenseMult;
       if (sentDp > 0 && currentHomeDp - sentDp < (currentHomeDp + returningDp) * 0.40) {
         throw new Error("invasion must leave enough defensive power at home (40% rule)");
@@ -514,6 +556,10 @@ export function simulate(plan) {
       const landTotal = Object.values(byType).reduce((a, n) => a + n, 0);
       const discounted = (targetLand / Math.max(1, totalLand())) >= 0.75; // conquered acres build cheaper at >=75% range
       for (const [lt, n] of Object.entries(byType)) if (n > 0) queue.push({ arrive: h + 12, kind: "land", land: lt, n, discounted });
+      const conquered = invasionLandGain(totalLand(), targetLand).conquered;
+      const researchPoints = Math.round(Math.max(250, 5 * conquered) * (ratio < 0.60 ? 0 : ratio < 0.75 ? 0.5 : 1));
+      const researchReturnHour = researchPoints ? h + (Math.max(...survivors.map((n, i) => n > 0 ? returnHours[i] : 0)) || 12) : null;
+      if (researchPoints) queue.push({ arrive: researchReturnHour, kind: "research", n: researchPoints });
       const slowest = Math.max(...sent.map((n, i) => n > 0 ? returnHours[i] : 0));
       if ((ev.prestige | 0) > 0) queue.push({ arrive: h + slowest, kind: "prestige", n: ev.prestige | 0 });
       const moraleDelta = -5; morale = Math.max(0, morale + moraleDelta);
@@ -522,7 +568,7 @@ export function simulate(plan) {
         casualties, survivors, converted: [0, 0, 0, 0], returnHours, landByType: byType, landTotal,
         landReturnHour: landTotal > 0 ? h + 12 : null, prestige: ev.prestige | 0,
         prestigeReturnHour: (ev.prestige | 0) > 0 ? h + slowest : null,
-        op, targetDp, rangePct: ratio * 100, moraleDelta,
+        researchPoints, researchReturnHour, op, targetDp, rangePct: ratio * 100, moraleDelta,
         populationFreed: casualties.reduce((a, n) => a + n, 0),
         manualOverride: Array.isArray(ev.casualtiesOverride), warshipsSent, boatsSent: Math.floor(boatUnits / boatCapacity()),
         appliedEffects: [],
@@ -531,32 +577,29 @@ export function simulate(plan) {
     if (outcomes.length) eventsByHour.set(h, outcomes);
     // Snapshot the POST-instant-action state (A_H): production has NOT landed yet, so it shows
     // in the NEXT row. Carries hour h's actions + the entering-wallet `enter` fields (for the log).
-    {
-      const row = snapshot(h); row.enter = enter;
-      // Echo invest-all actions with their resolved amounts (a mapped copy — never mutate the plan).
-      if (resolvedAll.length) {
-        let k = 0;
-        row.actions = row.actions.map((a) => {
-          if (!(a.type === "improve" && a.all === true)) return a;
-          const amt = resolvedAll[k++] ?? 0, key = Object.keys(a.data || {})[0];
-          return { ...a, data: key ? { [key]: amt } : {}, amount: amt };
-        });
-      }
-      rows.push(row);
+    const row = startTick(h);
+    row.enter = enter;
+    // Echo invest-all actions with their resolved amounts (a mapped copy — never mutate the plan).
+    if (resolvedAll.length) {
+      let k = 0;
+      row.actions = row.actions.map((a) => {
+        if (!(a.type === "improve" && a.all === true)) return a;
+        const amt = resolvedAll[k++] ?? 0, key = Object.keys(a.data || {})[0];
+        return { ...a, data: key ? { [key]: amt } : {}, amount: amt };
+      });
     }
+    rows.push(row);
 
-    // production
-    plat += r((b.alchemy * 45 + employed() * 2.7) * (1 + scienceBonus() + (spells.midas_touch > 0 ? 0.1 : 0)));
-    lumber += b.lumberyard * 50 + b.forest_haven * 25 - r(lumber * 0.01);
-    mana += r((b.tower * 25 + b.wizard_guild * 5) * (1 + spiresBonus())) - r(mana * 0.02);
-    ore += r(b.ore_mine * 60 * (spells.mining_strength > 0 ? 1.1 : 1));
-    gems += b.diamond_mine * 15;
-    tech += techPerHr();
-    warships += warshipsPerHr();
-    treasureShips += treasureShipsPerHr();
-    boats += b.dock / 20 * (1 + harborBoatBonus());
-    food += r(b.farm * 80 * (1 + harborBonus() + (spells.gaias_watch > 0 ? 0.1 : 0))) - r((peasants + draftees + mil.u1 + mil.u2 + mil.u3 + mil.u4 + away().total) * 0.25) - r(food * 0.01);
-    food = Math.max(0, food);
+    plat += row.platPerHr;
+    lumber += row.lumberPerHr - r(lumber * 0.01);
+    mana += row.manaPerHr - r(mana * 0.02);
+    ore += row.orePerHr;
+    gems += row.gemPerHr;
+    tech += row.techPerHr;
+    warships = round4(warships + row.warshipsPerHr);
+    treasureShips = round4(treasureShips + row.treasureShipsPerHr);
+    boats = round4(boats + row.boatsPerHr);
+    food = Math.max(0, food + row.foodNet);
 
     // growth (temples drive births; draft-rate gates draftee growth)
     const totalPop = peasants + draftees + mil.u1 + mil.u2 + mil.u3 + mil.u4 + away().total;
@@ -574,8 +617,7 @@ export function simulate(plan) {
 
   // Trailing post-OOP end row (entering hour HOURS+1 = end of hour HOURS), matching the engine.
   currentHour = HOURS + 1;
-  applyArrivals(currentHour);
-  { const endRow = snapshot(currentHour); endRow.enter = { mana, dailyPlatinum: dailyPlat, dailyLand: dailyLand, peasants, discountedLand }; rows.push(endRow); }
+  { const endRow = startTick(currentHour); endRow.enter = { mana, dailyPlatinum: dailyPlat, dailyLand: dailyLand, peasants, discountedLand }; rows.push(endRow); }
 
   // `final` = the OOP headline = the entering-hour-49 row (NOT the post-OOP end). (The mock
   // doesn't model the OOP Ares boost, so OOP DP here is approximate — NOT game-accurate.)

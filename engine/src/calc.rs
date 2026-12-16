@@ -1065,6 +1065,14 @@ pub fn spires_bonus(s: &DominionState) -> f64 {
     improvement_bonus(s, s.improvement_spires, 0.60, 5000.0)
 }
 
+/// Guard tax in percentage points, subtracted from the platinum multiplier.
+pub fn guard_tax(s: &DominionState) -> f64 {
+    if !s.in_royal_or_elite_guard {
+        return 0.0;
+    }
+    2.0 + tp(s, "guard_tax")
+}
+
 pub fn platinum_production(s: &DominionState) -> i64 {
     let platinum_per_alchemy = PLAT_PER_ALCHEMY
         + spell_perk(s, "platinum_production_raw")
@@ -1072,13 +1080,13 @@ pub fn platinum_production(s: &DominionState) -> i64 {
     let raw = population_employed(s) as f64 * PEASANT_TAX
         + s.building_alchemy as f64 * platinum_per_alchemy
         + smuggling_income(s);
-    // race (data-driven) + science improvement + midas spell + tech; guard tax = 0.
     let bonus = science_bonus(s)
         + race_perk(s, "platinum_production") / 100.0
         + round_perk_multiplier(s, "platinum_production")
         + spell_perk(s, "platinum_production") / 100.0
         + tp(s, "platinum_production") / 100.0
-        + hero_perk_multiplier(s, "platinum_production");
+        + hero_perk_multiplier(s, "platinum_production")
+        - guard_tax(s) / 100.0;
     rfloor(raw * (1.0 + bonus))
 }
 
@@ -1215,16 +1223,26 @@ pub fn smuggling_income(s: &DominionState) -> f64 {
     if rate == 0.0 || s.in_royal_or_elite_guard {
         return 0.0;
     }
+    unprotected_boats(s) * rate
+}
+
+pub fn unprotected_boats(s: &DominionState) -> f64 {
     let away: i64 = s
         .queue
         .iter()
         .filter(|q| q.source == "invasion" && q.resource == "resource_boats")
         .map(|q| q.amount)
         .sum();
-    (s.resource_boats + away as f64 - boats_protected(s) as f64).max(0.0) * rate
+    (s.resource_boats + away as f64 - boats_protected(s) as f64).max(0.0)
 }
 
 pub const SHIPS_PER_BUILDING_HOUR: f64 = 0.025;
+const MAX_SHIPYARD_PERCENTAGE: f64 = 20.0;
+
+/// Number of completed or queued shipyards needed to reach full production.
+pub fn shipyard_cap_count(s: &DominionState) -> i64 {
+    rceil(s.total_land() as f64 * MAX_SHIPYARD_PERCENTAGE / 100.0)
+}
 
 fn ship_production(buildings: i64, land: i64, percent: f64, home: f64) -> f64 {
     let effective = (buildings as f64).min(land as f64 * percent / 100.0);
@@ -1243,7 +1261,7 @@ pub fn producing_shipyards(s: &DominionState) -> i64 {
 }
 
 fn warships_readied(yards: i64, land: i64, home: f64) -> f64 {
-    ship_production(yards, land, 20.0, home)
+    ship_production(yards, land, MAX_SHIPYARD_PERCENTAGE, home)
 }
 
 pub fn warship_production(s: &DominionState) -> f64 {

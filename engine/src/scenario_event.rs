@@ -167,6 +167,8 @@ pub struct EventOutcome {
     pub land_return_hour: Option<i64>,
     pub prestige: i64,
     pub prestige_return_hour: Option<i64>,
+    pub research_points: i64,
+    pub research_return_hour: Option<i64>,
     pub op: f64,
     pub target_dp: f64,
     pub range_pct: f64,
@@ -195,6 +197,8 @@ impl EventOutcome {
             land_return_hour: None,
             prestige: amount,
             prestige_return_hour: Some(hour),
+            research_points: 0,
+            research_return_hour: None,
             op: 0.0,
             target_dp: 0.0,
             range_pct: 0.0,
@@ -403,6 +407,13 @@ fn apply_invasion(
             op, target_dp
         ));
     }
+    // InvasionService::hasEnoughDefense exempts sends with no defensive power.
+    if state.round_day <= 1 {
+        let sent_dp = defense_for_units(state, sent, false);
+        if sent_dp > 0.0 && calc::defensive_power(state) - sent_dp < calc::min_defense(state) {
+            return Err("day 1 invasions must leave the minimum defense at home".to_string());
+        }
+    }
     let returning = returning_invasion_units(state);
     if !passes_40_rule(state, sent, returning) {
         return Err("invasion must leave enough defensive power at home (40% rule)".to_string());
@@ -414,8 +425,10 @@ fn apply_invasion(
         );
     }
 
-    let mut target_state = DominionState::default();
-    target_state.land_plain = target_land;
+    let target_state = DominionState {
+        land_plain: target_land,
+        ..DominionState::default()
+    };
     let calculated = combat::offensive_casualties_given(state, &target_state, sent, op, target_dp);
     let casualties = casualties_override.unwrap_or(calculated);
     for slot in 0..4 {
@@ -429,7 +442,14 @@ fn apply_invasion(
     }
     let survivors = std::array::from_fn(|idx| sent[idx] - casualties[idx]);
     let range_pct = combat::dominion_range(calc::total_land(state), target_land);
-    let mut converted = combat::conversions_given(state, &target_state, sent, op, target_dp);
+    let mut converted = combat::conversions_given_with_warships(
+        state,
+        &target_state,
+        sent,
+        op,
+        target_dp,
+        warships,
+    );
     let upgrades = combat::conversion_upgrades(state, survivors, range_pct);
     let from_casualties = combat::casualty_upgrades(state, casualties, range_pct);
     for slot in 0..4 {
@@ -448,6 +468,9 @@ fn apply_invasion(
         .ok_or_else(|| "net population change is too large".to_string())?;
     let return_hours = std::array::from_fn(|idx| combat::unit_return_hours(state, idx + 1));
     let slowest_return = combat::slowest_unit_return_hours(state, sent);
+    // Scenario events model fresh targets. Research travels with the surviving army.
+    let research_points = combat::invasion_research_points_no_war(state, target_land, true, false);
+    let research_hours = combat::slowest_unit_return_hours(state, survivors);
 
     let mut gained =
         combat::LAND_TYPE_KEYS.map(|land| land_by_type.get(land).copied().unwrap_or_default());
@@ -559,6 +582,14 @@ fn apply_invasion(
             });
         }
     }
+    if research_points > 0 {
+        state.queue.push(QueueEntry {
+            source: "invasion".into(),
+            resource: "resource_tech".into(),
+            hours: research_hours,
+            amount: research_points,
+        });
+    }
     if prestige > 0 {
         state.queue.push(QueueEntry {
             source: "invasion".to_string(),
@@ -587,6 +618,8 @@ fn apply_invasion(
         land_return_hour: (land_total > 0).then_some(hour + LAND_RETURN_HOURS),
         prestige,
         prestige_return_hour: (prestige > 0).then_some(hour + slowest_return),
+        research_points,
+        research_return_hour: (research_points > 0).then_some(hour + research_hours),
         op,
         target_dp,
         range_pct,

@@ -116,6 +116,76 @@ pub fn run_with_events(
     sc: &Scenario,
     events: &[ScenarioEvent],
 ) -> Result<Vec<DominionState>, String> {
+    run_with_guard(sc, events, None)
+}
+
+#[derive(Clone, Copy, Debug)]
+enum GuardType {
+    Royal,
+    Elite,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct GuardSchedule {
+    from_hour: i64,
+    kind: GuardType,
+}
+
+pub fn guard_schedule(plan: &Value) -> Result<Option<GuardSchedule>, String> {
+    let kind = match plan.get("guardType") {
+        None | Some(Value::Null) => GuardType::Royal,
+        Some(value) if value == "royal" => GuardType::Royal,
+        Some(value) if value == "elite" => GuardType::Elite,
+        _ => return Err("guardType must be royal or elite".into()),
+    };
+    match plan.get("guardFromHour") {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_i64()
+            .filter(|&h| h >= scenario_event::FIRST_EVENT_HOUR)
+            .map(|from_hour| Some(GuardSchedule { from_hour, kind }))
+            .ok_or_else(|| "guardFromHour must be an integer at or after hour 49".into()),
+    }
+}
+
+pub fn guard_active(guard: Option<GuardSchedule>, hour: i64) -> bool {
+    guard.is_some_and(|schedule| hour >= schedule.from_hour)
+}
+
+// RangeCalculator::isInRange checks each side. Scenario targets use the
+// ordinary range, so only the attacker's Guard narrows the existing check.
+fn check_guard_range(
+    guard: GuardSchedule,
+    hour: i64,
+    land: i64,
+    events: &[ScenarioEvent],
+) -> Result<(), String> {
+    let modifier = match guard.kind {
+        GuardType::Royal => 0.60,
+        GuardType::Elite => 0.75,
+    };
+    let minimum = land as f64 * modifier;
+    let maximum = land as f64 / modifier;
+    for event in events.iter().filter(|event| event.hour() == hour) {
+        if let ScenarioEvent::Invasion { target_land, .. } = event {
+            let target = *target_land as f64;
+            if target < minimum || target > maximum {
+                return Err(format!(
+                    "Hour {hour}: target at {target_land} acres is outside the {:?} Guard range of {:.0} to {:.0} acres",
+                    guard.kind, minimum.ceil(), maximum.floor()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Membership takes effect at the start of the specified OVERTURE hour.
+pub fn run_with_guard(
+    sc: &Scenario,
+    events: &[ScenarioEvent],
+    guard: Option<GuardSchedule>,
+) -> Result<Vec<DominionState>, String> {
     scenario_event::validate_events(events)?;
     let mut s = start_state(sc);
     let mut steps = Vec::new();
@@ -151,7 +221,9 @@ pub fn run_with_events(
         // Out of protection from here on: enable racial spells that require OOP
         // and the live round perks before applying this boundary's actions.
         s.protection_finished = true;
-        s.round_day = sc.round_day_for_hour(sc.ticks.len() as i64 + 1);
+        let hour = sc.ticks.len() as i64 + 1;
+        s.round_day = sc.round_day_for_hour(hour);
+        s.in_royal_or_elite_guard = guard_active(guard, hour);
         for a in &sc.oop_actions {
             apply_checked_action(&mut s, a)?;
         }
@@ -163,8 +235,12 @@ pub fn run_with_events(
     for (index, actions) in sc.post_oop_ticks.iter().enumerate() {
         let hour = scenario_event::FIRST_EVENT_HOUR + index as i64;
         s.round_day = sc.round_day_for_hour(hour);
+        s.in_royal_or_elite_guard = guard_active(guard, hour);
         for a in actions {
             apply_checked_action(&mut s, a)?;
+        }
+        if let Some(schedule) = guard.filter(|_| s.in_royal_or_elite_guard) {
+            check_guard_range(schedule, hour, s.total_land(), events)?;
         }
         scenario_event::apply_events_for_hour(&mut s, events, hour)?;
         post_oop_tick(&mut s, index + 1);
@@ -328,7 +404,10 @@ pub fn scenario_value_from_overture_plan(plan_in: &Value) -> Value {
         "events": Value::Array(events),
         "daysLate": plan_in.get("daysLate").and_then(Value::as_i64).unwrap_or(0),
         "roundStart": plan_in.get("roundStart"),
-        "roundPerks": plan_in.get("roundPerks"),
+        "roundPerks": plan_in.get("roundPerks")
+            .filter(|v| !v.is_null())
+            .cloned()
+            .unwrap_or_else(|| json!(data::get().ruleset.overture_round_perks)),
     })
 }
 
@@ -1058,6 +1137,21 @@ fn overture_action_error(a: &Value, where_: &str) -> Option<String> {
 /// over-spending is a legitimate, intentionally-surfaced balance in the editor — the
 /// honest-overspend display — not an illegal action, so it is left untouched.
 pub fn overture_plan_error(plan: &Value) -> Option<String> {
+    // The PHP schema still carries historical building keys. A custom import
+    // must not make retired buildings selectable in the Round 53 editor.
+    if plan["roundPerks"].as_array().is_some_and(|perks| {
+        perks.iter().any(|p| {
+            p["key"] == "enable_building"
+                && p["value"]
+                    .as_str()
+                    .is_some_and(|v| v.trim() == "forest_haven")
+        })
+    }) {
+        return Some("Forest Havens are unavailable in Round 53".into());
+    }
+    if let Err(error) = guard_schedule(plan) {
+        return Some(error);
+    }
     if let Some(race) = plan.get("race").and_then(Value::as_str) {
         if data::get()
             .live_disabled

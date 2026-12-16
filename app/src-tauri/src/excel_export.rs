@@ -237,11 +237,18 @@ pub fn render_overture_plan(plan_in: &Value) -> Result<RenderedWorkbook, String>
     );
     let export_hours = max_planned_hour.min(MAX_EXCEL_HOUR);
     let mut warnings = Vec::new();
-    if scenario.round_perks.is_some() {
+    if scenario
+        .round_perks
+        .as_ref()
+        .is_some_and(|perks| !perks.is_empty())
+    {
         warnings.push(
-            "The Round 51 workbook cannot apply custom round perks or seasonal ship production."
+            "The Round 51 workbook cannot apply seasonal rules, ship production or smuggling."
                 .to_string(),
         );
+    }
+    if plan::guard_schedule(&replay_plan)?.is_some() {
+        warnings.push("The workbook does not model Guard membership or its tax.".to_string());
     }
     if max_planned_hour > MAX_EXCEL_HOUR {
         warnings.push(format!(
@@ -807,7 +814,7 @@ fn resolve_hour_actions(
     scenario: &plan::Scenario,
 ) -> Result<HashMap<usize, ResolvedHour>, String> {
     let events = plan::scenario_events_from_overture_plan(replay_plan)?;
-    let states = plan::run_with_events(scenario, &events)?;
+    let states = plan::run_with_guard(scenario, &events, plan::guard_schedule(replay_plan)?)?;
     const BASE: usize = 2;
     let protection = scenario.ticks.len();
     if protection != PROTECTION_HOURS {

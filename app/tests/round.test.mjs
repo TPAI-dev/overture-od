@@ -10,7 +10,10 @@ const read = (name) => JSON.parse(readFileSync(new URL(name, data), "utf8"));
 
 test("preview follows the bundled ruleset, playable roster and home terrain", () => {
   const rules = read("ruleset.json");
-  for (const key of Object.keys(PREVIEW_RULESET)) assert.deepEqual(PREVIEW_RULESET[key], rules[key]);
+  const { roundPerks, ...identity } = PREVIEW_RULESET;
+  for (const [key, value] of Object.entries(identity)) assert.deepEqual(value, rules[key]);
+  assert.deepEqual(roundPerks, rules.overtureRoundPerks);
+  assert.deepEqual(meta("human", []).ruleset.roundPerks, rules.overtureRoundPerks);
   const races = readdirSync(new URL("races/", data))
     .filter((name) => name.endsWith(".json"))
     .map((name) => read("races/" + name))
@@ -24,6 +27,68 @@ test("preview follows the bundled ruleset, playable roster and home terrain", ()
     const { rows } = simulate({ race: race.key, roundPerks, hours: [[]] });
     assert.equal(rows[0].constructibleBuildings.includes("shipyard"), race.alignment === "good", race.key);
   }
+});
+
+test("Pirates defaults run on a blank plan and a custom perk list replaces the defaults", () => {
+  const plan = { race: "human", opening: { farm: 90, factory: 5 }, hours: [[]] };
+  const defaultRow = simulate(plan).rows[2];
+  assert.ok(defaultRow.constructibleBuildings.includes("shipyard"));
+  assert.equal(defaultRow.treasureShips, 0.125);
+  const legacy = { ...plan, opening: { gryphon_nest: 5 } };
+  assert.throws(() => simulate(legacy), /gryphon_nest/);
+  const custom = simulate({ ...legacy, roundPerks: [] });
+  assert.equal(custom.rows[0].buildings.gryphon_nest, 5);
+  assert.equal(custom.rows[0].constructibleBuildings.includes("shipyard"), false);
+  assert.deepEqual(custom.ruleset.roundPerks, read("ruleset.json").overtureRoundPerks);
+});
+
+test("queued shipyards count immediately, completed docks and factories produce on arrival", () => {
+  const plan = {
+    race: "human", opening: { shipyard: 68, farm: 90 },
+    hours: Array.from({ length: 40 }, () => []),
+  };
+  plan.hours[0].push(
+    { type: "rezone", from: "plain", to: "water", n: 8 },
+    { type: "rezone", from: "plain", to: "hill", n: 4 },
+    ...["shipyard", "dock", "factory"].map((building) => ({ type: "construct", building, n: 4 })),
+  );
+  const { rows } = simulate(plan);
+  assert.equal(rows[1].caps.shipyard.count, 72);
+  assert.equal(rows[1].caps.shipyard.capCount, 70);
+  assert.equal(rows[2].warships, 1.75);
+  assert.equal(rows[11].treasureShipsPerHr, 0);
+  assert.equal(rows[12].treasureShipsPerHr, 0.1);
+  assert.equal(rows[12].boatsPerHr, 0.2);
+  assert.equal(rows[13].treasureShips, 0.1);
+  assert.equal(rows[13].boats, 0.2);
+  assert.equal(rows[13].caps.shipyard.count, 72);
+  assert.equal(rows[41].warships, 70);
+  assert.equal(rows[41].warshipsPerHr, 0);
+});
+
+test("day 3 smuggling includes returning boats and stops on the first Guard hour", () => {
+  const plan = {
+    race: "human", guardFromHour: 99, opening: { dock: 20, farm: 85, ore_mine: 20 },
+    hours: Array.from({ length: 100 }, () => []),
+    events: [{ id: "hit", type: "invasion", hour: 97, sent: [270, 0, 0, 0], targetLand: 350, targetDp: 750 }],
+  };
+  plan.hours[10].push({ type: "train", slot: 1, n: 270 });
+  const { rows } = simulate(plan);
+  assert.equal(rows[96].smugglingIncome, 0);
+  assert.equal(rows[97].roundDay, 3);
+  assert.equal(rows[97].boats, 87);
+  assert.equal(rows[97].boatsProtected, 48);
+  assert.equal(rows[97].unprotectedBoats, 48);
+  assert.equal(rows[97].smugglingIncome, 144);
+  assert.equal(rows[97].platPerHr, Math.floor(rows[97].employed * 2.7 + 144));
+  assert.equal(rows[98].platinum - rows[97].platinum, rows[97].platPerHr);
+  assert.equal(rows[98].inRoyalOrEliteGuard, false);
+  assert.equal(rows[99].inRoyalOrEliteGuard, true);
+  assert.equal(rows[99].smugglingIncome, 0);
+  assert.equal(rows[99].platPerHr, Math.floor(rows[99].employed * 2.7 * 0.98));
+  assert.equal(rows[100].platinum - rows[99].platinum, rows[99].platPerHr);
+  assert.equal(simulate({ ...plan, roundPerks: [] }).rows[97].smugglingIncome, 0);
+  for (const guardFromHour of [48, 50.5]) assert.throws(() => simulate({ ...plan, guardFromHour }), /guardFromHour/);
 });
 
 test("a scheduled building uses its own terrain before and after construction closes", () => {

@@ -100,9 +100,12 @@ pub fn offensive_power_with_warships(
         })
         .sum::<f64>()
         + calc::pairing_offense_bonus(attacker);
-    raw * (calc::offensive_power_multiplier(attacker)
-        + calc::warship_offense_bonus(attacker, warships))
-        * calc::morale_multiplier(attacker)
+    raw * invasion_offense_multiplier(attacker, warships) * calc::morale_multiplier(attacker)
+}
+
+// Conversions share the invasion multiplier, but only combat power includes morale.
+fn invasion_offense_multiplier(attacker: &DominionState, warships: i64) -> f64 {
+    calc::offensive_power_multiplier(attacker) + calc::warship_offense_bonus(attacker, warships)
 }
 
 /// Acres the target loses on a successful hit (MilitaryCalculator::getLandLost, no war):
@@ -126,6 +129,41 @@ pub fn land_lost(attacker_land: i64, target_land: i64) -> i64 {
 pub fn land_gained(attacker_land: i64, target_land: i64) -> i64 {
     let conquered = land_lost(attacker_land, target_land);
     conquered + crate::rounding::round_int(conquered as f64 * LAND_GEN_RATIO)
+}
+
+// InvadeActionService::handleResearchPoints uses defender losses before generated land.
+const INVASION_TECH_CHANGE_BASE: i64 = 250;
+
+pub fn invasion_research_points_no_war(
+    attacker: &DominionState,
+    target_land: i64,
+    success: bool,
+    repeat_invasion: bool,
+) -> i64 {
+    if !success || repeat_invasion {
+        return 0;
+    }
+
+    let attacker_land = calc::total_land(attacker);
+    let range_pct = dominion_range(attacker_land, target_land);
+    let range_multiplier = if range_pct < 60.0 {
+        0.0
+    } else if range_pct < 75.0 {
+        0.5
+    } else {
+        1.0
+    };
+    if range_multiplier == 0.0 {
+        return 0;
+    }
+
+    let base = (5 * land_lost(attacker_land, target_land)).max(INVASION_TECH_CHANGE_BASE);
+    let perk_multiplier = 1.0
+        + calc::race_perk(attacker, "tech_production") / 100.0
+        + calc::race_perk(attacker, "tech_production_invasion") / 100.0
+        + calc::round_perk_multiplier(attacker, "tech_production")
+        + calc::hero_upgrade_multiplier(attacker, "tech_production_invasion");
+    round_int(base as f64 * range_multiplier * perk_multiplier)
 }
 
 fn land_by_type(s: &DominionState) -> [i64; 7] {
@@ -584,6 +622,17 @@ pub fn conversions_given(
     op: f64,
     dp: f64,
 ) -> [i64; 4] {
+    conversions_given_with_warships(attacker, target, units, op, dp, 0)
+}
+
+pub(crate) fn conversions_given_with_warships(
+    attacker: &DominionState,
+    target: &DominionState,
+    units: [i64; 4],
+    op: f64,
+    dp: f64,
+    warships: i64,
+) -> [i64; 4] {
     let mut converted = [0i64; 4];
     if op <= dp {
         return converted;
@@ -602,7 +651,7 @@ pub fn conversions_given(
     } else {
         1.0
     };
-    let off_mod = calc::offensive_power_multiplier(attacker); // getOffensivePowerMultiplier (no morale)
+    let off_mod = invasion_offense_multiplier(attacker, warships);
     let mut target_dp = dp;
 
     // (sentSlot, convertIntoSlot, base_offense_power, conversionRate), highest rate first.
@@ -619,7 +668,7 @@ pub fn conversions_given(
             }
             let convert_slot: usize = p[0].trim().parse().unwrap_or(0);
             let divisor: f64 = p[1].trim().parse().unwrap_or(0.0);
-            if convert_slot < 1 || convert_slot > 4 || divisor == 0.0 {
+            if !(1..=4).contains(&convert_slot) || divisor == 0.0 {
                 continue;
             }
             converters.push((
@@ -780,12 +829,11 @@ pub fn warship_return_hours(s: &DominionState) -> i64 {
 
 /// Slowest return among slots actually sent; defaults to 12 for an empty send.
 pub fn slowest_unit_return_hours(s: &DominionState, sent: [i64; 4]) -> i64 {
-    let slowest = (1..=4)
+    (1..=4)
         .filter(|slot| sent[*slot - 1] > 0)
         .map(|slot| unit_return_hours(s, slot))
         .max()
-        .unwrap_or(12);
-    slowest
+        .unwrap_or(12)
 }
 
 /// Conquered/generated land always returns in 12 hours; unit perks do not alter it.

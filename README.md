@@ -98,7 +98,14 @@ The frontend never reaches around the engine: every number it shows comes from a
 
 The desktop app and saved plans use [OpenDominion 1.53.0](https://github.com/OpenDominion/OpenDominion/tree/1.53.0) at `143f0b16b3724307b790796f732bd5093ce103d6`. The [ruleset](data/ruleset.json) records the source and roster. Pirate is reserved for bots.
 
-Round 53 starts with no assumed administrator bonuses or production overrides. Configure seasonal rules in the plan when they apply. For an on-time start, hour 49 begins day 1 and hour 121 begins day 4, when enabled treasure hunts unlock. An asterisk on the R53 badge identifies custom round perks.
+New plans use the [Pirates Test Round](https://www.opendominion.net/api/v1/rounds) settings recorded for round ID 88 on December 16, 2026. Shipyards and treasure hunts are enabled. Gryphon Nests are disabled. These settings are bundled with the app and can differ from the standard round.
+
+- Shipyards ready warships while under construction. Production caps at 20% of your land.
+- For an on-time start, day 3 begins at hour 97. Each unprotected boat earns 3 base platinum per hour, including boats returning home. Treasure hunts unlock on day 4 at hour 121.
+- In **Opening Build**, enter the hour Royal or Elite Guard membership takes effect. Leave it blank for no Guard. Membership stops smuggling, applies a 2% base tax and restricts outgoing invasion range from that hour onward. The target is assumed to be unguarded.
+- An asterisk on the R53 badge marks custom rules. Older builds with Gryphon Nests keep their buildings under custom rules. Remove those buildings and orders before selecting **Use Pirates defaults**.
+
+Invasions assume a fresh target for research rewards. Research arrives with the slowest surviving troops. Enter prestige changes manually.
 
 Excel export uses the Round 51 community workbook. OVERTURE updates the platinum costs of Centaurs, Zombies, Necromancers, Abominations, Garou and FrostMages from the compiled game data. The workbook keeps its own formulas, so check hero effects, seasonal rules, shrine terrain and barren acres in the desktop app.
 

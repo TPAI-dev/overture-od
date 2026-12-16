@@ -85,7 +85,13 @@ jobs:
         run: |
           curl -fsSL --retry 3 -o tauri.zip "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.13.1/cargo-tauri-${{ matrix.cli }}.zip"
           test "$(openssl dgst -sha256 -r tauri.zip | cut -d' ' -f1)" = "${{ matrix.sha256 }}"
-          unzip -q tauri.zip -d tauri
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            powershell.exe -NoProfile -NonInteractive -Command 'Expand-Archive -LiteralPath tauri.zip -DestinationPath tauri -ErrorAction Stop'
+            test -f tauri/cargo-tauri.exe
+          else
+            unzip -q tauri.zip -d tauri
+            test -x tauri/cargo-tauri
+          fi
           echo "$RUNNER_TEMP/tauri" >> "$GITHUB_PATH"
       - name: Build unsigned bundles
         working-directory: app

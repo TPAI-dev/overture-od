@@ -393,6 +393,9 @@ fn apply_invasion(
     if warships > crate::rounding::rfloor(state.resource_warships) {
         return Err("not enough warships readied".into());
     }
+    // MilitaryCalculator::getDefensivePower floors a target's full army.
+    // Use that same defense for the outcome, losses and conversions.
+    let target_dp = target_dp.max(crate::config::minimum_defense(target_land));
     let op = sent_combat_op(state, target_land, sent, warships);
     if op <= target_dp {
         return Err(format!(

@@ -21,6 +21,10 @@ fn invasion_state() -> DominionState {
 #[test]
 fn invasion_queues_typed_land_and_slot_specific_returns() {
     let mut state = invasion_state();
+    state.military_draftees = 6_000;
+    state.military_unit1 = 600;
+    state.military_unit4 = 600;
+    state.resource_boats = 40.0;
     let before_population = calc::population(&state);
     let event: scenario_event::ScenarioEvent = serde_json::from_value(serde_json::json!({
         "type": "invasion",
@@ -28,7 +32,7 @@ fn invasion_queues_typed_land_and_slot_specific_returns() {
         "hour": 49,
         "targetLand": 800,
         "targetDp": 1_000,
-        "sent": [300, 0, 0, 300],
+        "sent": [600, 0, 0, 600],
         "landByType": {
             "plain": 10, "swamp": 10, "hill": 10, "mountain": 10,
             "forest": 10, "cavern": 10, "water": 10
@@ -39,16 +43,17 @@ fn invasion_queues_typed_land_and_slot_specific_returns() {
     .unwrap();
 
     let outcome = scenario_event::apply_event(&mut state, &event).unwrap();
+    assert_eq!(outcome.target_dp, 4_750.0);
     assert_eq!(outcome.return_hours, [12, 12, 12, 9]);
     assert_eq!(outcome.casualties, [10, 0, 0, 20]);
-    assert_eq!(outcome.survivors, [290, 0, 0, 280]);
+    assert_eq!(outcome.survivors, [590, 0, 0, 580]);
     assert_eq!(outcome.land_return_hour, Some(61));
     assert_eq!(outcome.prestige_return_hour, Some(61));
     assert_eq!(outcome.population_freed, 30);
     assert_eq!(calc::population(&state), before_population - 30);
     assert_eq!(
         scenario_event::returning_invasion_units(&state),
-        [290, 0, 0, 280]
+        [590, 0, 0, 580]
     );
     assert_eq!(state.military_unit1, 0);
     assert_eq!(state.military_unit4, 0);
@@ -66,7 +71,7 @@ fn invasion_queues_typed_land_and_slot_specific_returns() {
     for _ in 0..9 {
         state = tick::tick(&state);
     }
-    assert_eq!(state.military_unit4, 280, "9h Cavalry survivors returned");
+    assert_eq!(state.military_unit4, 580, "9h Cavalry survivors returned");
     assert_eq!(
         state.military_unit1, 0,
         "12h Spearman survivors are still away"
@@ -76,13 +81,13 @@ fn invasion_queues_typed_land_and_slot_specific_returns() {
     for _ in 0..3 {
         state = tick::tick(&state);
     }
-    assert_eq!(state.military_unit1, 290);
+    assert_eq!(state.military_unit1, 590);
     assert_eq!(state.total_land(), 1_070);
     assert_eq!(state.land_plain, 1_010);
     assert_eq!(state.land_water, 10);
     assert_eq!(state.prestige, 290);
     assert_eq!(state.discounted_land, 70);
-    assert_eq!(state.resource_boats, 20.0);
+    assert_eq!(state.resource_boats, 40.0);
 }
 
 #[test]
@@ -271,7 +276,7 @@ fn invasion_enforces_live_morale_and_home_force_rules_without_mutating_state() {
         warships: 0,
         id: "excess-offense".to_string(),
         hour: 49,
-        target_land: 800,
+        target_land: 525,
         target_dp: 100.0,
         sent: [1_000, 0, 0, 0],
         land_by_type: HashMap::new(),

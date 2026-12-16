@@ -112,20 +112,21 @@ test("late starts keep their starting day through hour 24 and apply scheduled pe
 
 test("warships leave transport capacity to boats and return cargo at the final hour", () => {
   const plan = {
-    race: "human", opening: { school: 175, dock: 1, shipyard: 10, farm: 70, ore_mine: 10 },
+    race: "human", opening: { school: 175, dock: 4, shipyard: 10, farm: 70, ore_mine: 10 },
     roundPerks: [{ key: "enable_building", value: "shipyard" }],
     hours: Array.from({ length: 48 }, () => []),
-    events: [{ id: "send", type: "invasion", hour: 49, sent: [61, 0, 0, 0], targetLand: 350, targetDp: 10, warships: 2 }],
+    events: [{ id: "send", type: "invasion", hour: 49, sent: [280, 0, 0, 0], targetLand: 350, targetDp: 10, warships: 2 }],
   };
-  plan.hours[5].push({ type: "train", slot: 1, n: 70 });
+  plan.hours[5].push({ type: "train", slot: 1, n: 300 });
   plan.hours[47].push({ type: "research", tech: "tech_10_11" });
   const { rows } = simulate(plan);
   assert.equal(rows[49].boatCapacity, 33);
-  assert.equal(rows[49].events[0].boatsSent, 1);
+  assert.equal(rows[49].events[0].targetDp, 750);
+  assert.equal(rows[49].events[0].boatsSent, 8);
   assert.equal(rows[49].events[0].warshipsSent, 2);
   assert.equal(rows[49].warships, 8);
   assert.equal(rows[61].gems - rows[60].gems, 120);
-  plan.events[0].sent[0] = 67;
+  plan.events[0].sent[0] = 298;
   assert.throws(() => simulate(plan), /not enough boats/);
 });
 

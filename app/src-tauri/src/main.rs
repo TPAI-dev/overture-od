@@ -1132,9 +1132,6 @@ fn export_excel(app: tauri::AppHandle, plan: Value) -> Result<Value, String> {
     }))
 }
 
-/// Which optional features this build includes. Lets the frontend hide UI for absent commands
-/// (e.g. the SWARM tab) instead of invoking a command that isn't registered. Always present.
-
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -1433,20 +1430,27 @@ mod event_tests {
     #[test]
     fn invasion_event_is_isolated_and_returns_land_and_survivors_on_schedule() {
         let mut hours: Vec<Value> = (0..48).map(|_| json!([])).collect();
+        // Scalar targets are floored at the live minimum defense (max(10·land − 3250, 750)),
+        // so a 300-acre target defends with 750 effective DP no matter the declared 100. The
+        // send must field > 750 OP (125 Cavalry · 6 OP · 1.025 prestige = 768.75) while the
+        // Archers + regrown draftees hold the 40% and 5:4 rules at home. Ore is banked up
+        // front; the Cavalry train in two batches so the draftee pool never goes negative.
         hours[0] = json!([
-            { "type": "bank", "source": "resource_platinum", "target": "resource_ore", "amount": 10_000 },
-            { "type": "train", "slot": 4, "n": 50 }
+            { "type": "bank", "source": "resource_platinum", "target": "resource_ore", "amount": 35_000 },
+            { "type": "train", "slot": 2, "n": 200 }
         ]);
+        hours[12] = json!([{ "type": "train", "slot": 4, "n": 100 }]);
+        hours[30] = json!([{ "type": "train", "slot": 4, "n": 25 }]);
         let plan = json!({
             "race": "human",
             "dpTarget": 0,
-            "opening": { "home": 200, "farm": 120, "dock": 30 },
+            "opening": { "home": 100, "alchemy": 100, "farm": 120, "dock": 30 },
             "hours": hours,
             "oopActions": [],
             "events": [{
                 "type": "invasion", "id": "oop-hit", "hour": 49,
                 "targetLand": 300, "targetDp": 100,
-                "sent": [0, 0, 0, 50],
+                "sent": [0, 0, 0, 125],
                 "landByType": {
                     "plain": 2, "swamp": 2, "hill": 2, "mountain": 2,
                     "forest": 2, "cavern": 2, "water": 2
@@ -1454,11 +1458,23 @@ mod event_tests {
                 "prestige": 10
             }]
         });
-        let out = simulate(plan).expect("event simulation");
+        let out = simulate(plan.clone()).expect("event simulation");
         let rows = out["rows"].as_array().unwrap();
+        // Training is a soft action (the engine lets a short pool go negative rather than
+        // reject) — prove the batching really was draftee-funded.
+        for h in [12, 30] {
+            assert!(
+                rows[h]["draftees"].as_i64().unwrap() >= 0,
+                "draftee pool stayed funded at h{h}"
+            );
+        }
         let hit = &rows[49];
         let event = &hit["events"][0];
         assert_eq!(event["id"], "oop-hit");
+        assert_eq!(event["targetDp"], 750.0);
+        let mut undersent = plan.clone();
+        undersent["events"][0]["sent"][3] = json!(50);
+        assert!(simulate(undersent).unwrap_err().contains("750 target DP"));
         assert_eq!(event["returnHours"][3], 9);
         assert_eq!(event["landReturnHour"], 61);
         assert!(event["populationFreed"].as_i64().unwrap() > 0);
@@ -1471,12 +1487,34 @@ mod event_tests {
             "survivors remain in population while away"
         );
         assert_eq!(rows[58]["away"]["u4"], 0, "9h Cavalry have returned by H58");
-        assert_eq!(rows[61]["land"].as_i64().unwrap(), 364);
+        assert_eq!(
+            rows[61]["land"].as_i64().unwrap(),
+            364,
+            "all seven land types arrive at +12h"
+        );
         for land in plan::KNOWN_LAND {
-            assert!(rows[61]["landBy"][land].as_i64().unwrap() >= 2);
+            assert!(
+                rows[61]["landBy"][land].as_i64().unwrap() >= 2,
+                "{land} land returned"
+            );
         }
+        // The OOP headline remains the pre-event launchpad; scenario events never
+        // rewrite the protection result or its feasibility verdict.
         assert_eq!(out["final"]["land"], 350);
-        assert_eq!(out["final"]["military"]["u4"], 50);
+        assert_eq!(out["final"]["military"]["u4"], 125);
+
+        // The editor sends a replacement draft for an existing event. Only
+        // the temporary row should spend the warships and gain their offense.
+        let mut seasonal = plan;
+        seasonal["roundPerks"] = json!([{"key":"enable_building", "value":"shipyard"}]);
+        seasonal["opening"]["farm"] = json!(115);
+        seasonal["opening"]["shipyard"] = json!(5);
+        let mut draft = seasonal["events"][0].clone();
+        draft["warships"] = json!(5);
+        let preview = preview_event(seasonal, draft).unwrap();
+        assert_eq!(preview["outcome"]["warshipsSent"], 5);
+        assert!(preview["outcome"]["op"].as_f64().unwrap() > event["op"].as_f64().unwrap());
+        assert_eq!(preview["row"]["warships"], 0.0);
     }
 
     #[test]
@@ -1484,7 +1522,7 @@ mod event_tests {
         let event = scenario_event::ScenarioEvent::Invasion {
             id: "unsafe-hit".to_string(),
             hour: 49,
-            target_land: 800,
+            target_land: 500,
             target_dp: 100.0,
             sent: [1_000, 0, 0, 0],
             warships: 0,
@@ -1492,13 +1530,15 @@ mod event_tests {
             prestige: 0,
             casualties_override: None,
         };
-        let mut state = DominionState::default();
-        state.race = "human".to_string();
-        state.land_plain = 1_000;
-        state.military_unit1 = 1_000;
-        state.military_unit4 = 300;
-        state.resource_boats = 100.0;
-        state.morale = 100;
+        let mut state = DominionState {
+            race: "human".to_string(),
+            land_plain: 1_000,
+            military_unit1: 1_000,
+            military_unit4: 300,
+            resource_boats: 100.0,
+            morale: 100,
+            ..DominionState::default()
+        };
         let before = state.clone();
         assert!(scenario_event::apply_event(&mut state, &event)
             .unwrap_err()

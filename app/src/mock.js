@@ -472,7 +472,7 @@ export function simulate(plan) {
       const sent = [0, 1, 2, 3].map((i) => Math.max(0, (ev.sent && ev.sent[i]) | 0));
       for (let i = 0; i < 4; i++) if (sent[i] > (mil["u" + (i + 1)] || 0)) throw new Error(`only ${mil["u" + (i + 1)] || 0} slot ${i + 1} troops are home`);
       if (!sent.some((n) => n > 0)) throw new Error("invasion must send at least one troop");
-      const targetLand = ev.targetLand | 0, targetDp = Math.max(0, +ev.targetDp || 0);
+      const targetLand = ev.targetLand | 0, targetDp = Math.max(750, 10 * targetLand - 3250, +ev.targetDp || 0);
       const ratio = targetLand / Math.max(1, totalLand());
       if (ratio < 0.4 || ratio > 2.5) throw new Error("target is outside the legal invasion range");
       const boatUnits = sent.reduce((a, n) => a + n, 0);

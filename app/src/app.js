@@ -26,6 +26,11 @@ const MAX_POST_OOP_HOURS = 480;        // topbar cap: extend up to 480h (~20 day
 const DEFAULT_POST_OOP_HOURS = 0;      // a fresh plan stops at OOP (hour 49); extend via the input
 const DEFAULT_HOURS = PROTECTION_HOURS + DEFAULT_POST_OOP_HOURS; // 48 — protection only, through OOP
 
+const escapeText = (value) => {
+  const span = document.createElement("span");
+  span.textContent = value;
+  return span.innerHTML;
+};
 const int = (n) => Math.round(n || 0).toLocaleString("en-US");
 const col = {
   land: "#cf8a63", peasant: "#b7b0a0", draftee: "#6aa8d8", plat: "#d9b25a",
@@ -90,7 +95,7 @@ let spine, charts;
    "6000" into the DP field is a single undo, not four. */
 const HISTORY_CAP = 100;
 const COALESCE_LABELS = new Set(["dp", "postoop", "opening"]);
-let past = [], future = [], lastEditLabel = null, metaRace = null;
+let past = [], future = [], lastEditLabel = null;
 const clonePlan = (p) => (typeof structuredClone === "function" ? structuredClone(p) : JSON.parse(JSON.stringify(p)));
 
 // Snapshot the CURRENT plan as an undo point. Call this immediately before mutating `plan`.
@@ -121,8 +126,8 @@ async function redo() {
   plan = future.pop();
   await restoreFromHistory();
 }
-// Re-seat the whole UI on the restored plan: resync the topbar inputs, refresh race meta if the
-// race changed across the snapshot, re-simulate (no wake-flash), reclamp the playhead, and refresh
+// Re-seat the whole UI on the restored plan: resync the topbar inputs, refresh race and seasonal
+// metadata, re-simulate (no wake-flash), reclamp the playhead, and refresh
 // the editor popover in place if it's open.
 async function restoreFromHistory() {
   lastEditLabel = null;
@@ -134,8 +139,7 @@ async function restoreFromHistory() {
   $("#dpInput").value = plan.dpTarget;
   syncDpExcludeStrike();
   $("#postOopInput").value = Math.max(0, plan.hours.length - PROTECTION_HOURS);
-  if (metaRace !== plan.race) await loadMeta(plan.race);
-  else syncPlanRuleset();
+  await loadMeta(plan.race);
   prev = null;
   await recompute();
   setPlayhead(Math.min(playhead, lastRow()));
@@ -143,14 +147,13 @@ async function restoreFromHistory() {
   updateHistoryButtons();
 }
 async function loadMeta(race) {
-  meta = await engine.meta(race);
-  metaRace = race;
+  meta = await engine.meta(race, plan.roundPerks);
   syncPlanRuleset();
   const badge = $("#rulesetBadge");
   if (badge && meta.ruleset) {
-    badge.textContent = `R${meta.ruleset.round}`;
+    badge.textContent = `R${meta.ruleset.round}${plan.roundPerks ? " *" : ""}`;
     const overrides = Object.values(meta.ruleset.productionOverrides || {});
-    badge.title = `Ruleset ${meta.ruleset.id} · game source ${meta.ruleset.sourceTag} · ${meta.ruleset.sourceCommit}${overrides.length ? ` · live overrides: ${overrides.join("; ")}` : ""}`;
+    badge.title = `Ruleset ${meta.ruleset.id}${plan.roundPerks ? " · custom round perks" : ""} · game source ${meta.ruleset.sourceTag} · ${meta.ruleset.sourceCommit}${overrides.length ? ` · live overrides: ${overrides.join("; ")}` : ""}`;
   }
 }
 
@@ -163,7 +166,8 @@ function rulesetsMatch(a, b) {
     && a.round === b.round
     && a.sourceTag === b.sourceTag
     && a.sourceCommit === b.sourceCommit
-    && overrides(a) === overrides(b);
+    && overrides(a) === overrides(b)
+    && JSON.stringify(a.roundPerks || []) === JSON.stringify(b.roundPerks || []);
 }
 
 // A loaded build is always replayed by the currently bundled engine. Keep the old ruleset only as
@@ -199,7 +203,7 @@ async function init() {
   const sel = $("#raceSelect");
   for (const r of await engine.races()) { const o = document.createElement("option"); o.value = r; o.textContent = r.replace("-", " "); sel.appendChild(o); }
   sel.value = plan.race;
-  sel.addEventListener("change", async () => { recordUndo("race"); plan.race = sel.value; await loadMeta(plan.race); recompute(0); });
+  sel.addEventListener("change", async () => { recordUndo("race"); plan.race = sel.value; await loadMeta(plan.race); await recompute(0); if (editor?.isOpen()) editor.rerender(); });
 
   const dp = $("#dpInput");
   dp.value = plan.dpTarget;
@@ -234,6 +238,13 @@ async function init() {
   await loadMeta(plan.race);
   editor = createEditor({
     getPlan: () => plan, getTrace: () => trace, getMeta: () => meta,
+    async setRoundPerks(perks) {
+      recordUndo("roundPerks");
+      if (JSON.stringify(perks) === JSON.stringify(meta.ruleset.roundPerks || [])) delete plan.roundPerks;
+      else plan.roundPerks = perks;
+      await loadMeta(plan.race);
+      await recompute(0);
+    },
     recompute, previewEvent: (event) => engine.previewEvent(plan, event),
     invasionLandGain: (attackerLand, targetLand) => engine.invasionLandGain(attackerLand, targetLand),
     recordUndo,
@@ -270,7 +281,8 @@ async function init() {
   // (LogParserService) replays these exact actions, so the file is formatted to that
   // parser's grammar. Built entirely from the bit-exact engine trace already on screen.
   $("#logBtn").addEventListener("click", () => {
-    if (!trace) return;
+    if (!trace || !$("#simError").hidden) return toastText("Resolve the simulation error before exporting.", "warn");
+    if (trace.final.draftOpening) return toastText("Place at least one starting building before exporting.", "warn");
     const { text, warnings, hours } = buildLog(plan, trace, meta);
     const fname = `overture-protection-log-${plan.race}-${plan.dpTarget || 0}dp.txt`;
     downloadLog(fname, text);
@@ -279,8 +291,8 @@ async function init() {
       const f = infeasible[0];
       warns.push(`${infeasible.length} flagged ${infeasible.length === 1 ? "hour" : "hours"} (h${String(f.hour).padStart(2, "0")} ${f.reason}) — the in-game import may stop there.`);
     }
-    if (warns.length) toast(`⚠ exported <b>${fname}</b> · ${warns.join(" · ")}`, "warn");
-    else toast(`⇩ exported <b>${fname}</b> — ${hours} protection ${hours === 1 ? "hour" : "hours"}, ready to import`, "ok");
+    if (warns.length) toastText(`⚠ exported ${fname} · ${warns.join(" · ")}`, "warn");
+    else toastText(`⇩ exported ${fname} — ${hours} protection ${hours === 1 ? "hour" : "hours"}, ready to import`, "ok");
   });
 
   $("#excelBtn").addEventListener("click", async () => {
@@ -485,7 +497,7 @@ function setModeBadge() {
   if (engine.live) {
     b.className = "mode-badge engine";
     b.textContent = "● BIT-EXACT ENGINE";
-    b.title = "Running the real game engine compiled from the ruleset shown beside this badge.";
+    b.title = "Running the simulation engine with the pinned ruleset shown in the toolbar.";
   } else {
     b.className = "mode-badge mock";
     b.textContent = "⚠ MOCK PREVIEW — NOT GAME-ACCURATE";
@@ -496,6 +508,9 @@ function setModeBadge() {
 // Transient bottom-center notice (export confirmations / warnings). Self-creates its
 // node; warnings linger longer than confirmations.
 let toastTimer = null;
+function toastText(message, kind = "ok") {
+  toast(escapeText(message), kind);
+}
 function toast(html, kind = "ok") {
   let t = document.getElementById("toast");
   if (!t) { t = document.createElement("div"); t.id = "toast"; document.body.appendChild(t); }
@@ -549,8 +564,8 @@ function renderScore(f) {
   const ok = f.feasible;
   const short = f.targetShort;
   gate.dataset.state = ok ? "cleared" : "short";
-  gl.textContent = ok ? "CLEARED" : "SHORT";
-  gd.textContent = ok ? `${int(f.trainedModded)} ≥ ${int(f.dpTarget)}` : `−${int(short)} DP`;
+  gl.textContent = f.draftOpening ? "DRAFT" : ok ? "CLEARED" : "SHORT";
+  gd.textContent = f.draftOpening ? "place a building" : ok ? `${int(f.trainedModded)} ≥ ${int(f.dpTarget)}` : `−${int(short)} DP`;
   if (lastFeasible !== null && lastFeasible !== ok && ok && document.body.dataset.reducedMotion !== "true") {
     gate.classList.remove("latch"); void gate.offsetWidth; gate.classList.add("latch");
   }
@@ -651,7 +666,7 @@ function stateBlock(r, isFinal) {
     html += group("verdict", [
       ["committed land", int(r.committed)],
       ["trained DP target", int(r.dpTarget)],
-      ["status", r.feasible ? "✓ feasible" : `short −${int(r.targetShort)}`],
+      ["status", r.draftOpening ? "place a starting building" : r.feasible ? "✓ feasible" : `short −${int(r.targetShort)}`],
       ["DP slack", slack >= 0 ? `<span style="color:var(--green)">+${int(slack)} over target</span>` : `<span style="color:var(--amber)">−${int(-slack)} short</span>`, true],
     ]);
   }
@@ -686,13 +701,29 @@ function stateBlock(r, isFinal) {
     const returnText = (away.returns || []).map((q) => `${int(q.amount)} ${((meta.units || []).find((u) => u.slot === q.slot) || {}).name || `slot ${q.slot}`} · ${q.hours}h`).join("<br>");
     html += group("army away", [["total", int(away.total)], ["returns", returnText, true]]);
   }
+  if (r.hero) {
+    const hero = r.hero;
+    html += group("hero", [
+      ["class", escapeText(hero.class)], ["level", int(hero.level)], ["experience", int(hero.experience)],
+      ["available renown", int(hero.availableRenown)],
+      ...(hero.upgrades || []).map((key) => ["upgrade", escapeText(meta.heroes?.upgrades[key]?.name || key), true]),
+      ...Object.entries(hero.skills).map(([key, rank]) => [escapeText(key.replace(/_/g, " ")), `rank ${int(rank)}`, true]),
+    ]);
+  }
   html += employmentBlock(r);
+  const fleets = [
+    ["boats", r.boats, r.boatsPerHr],
+    ["warships", r.warships, r.warshipsPerHr],
+    ["treasure ships", r.treasureShips, r.treasureShipsPerHr],
+  ].filter(([, count, rate]) => count || rate);
+  const shipCount = (n) => (n || 0).toLocaleString("en-US", { maximumFractionDigits: 3 });
   html += group("production / hr", [
     ["platinum", int(r.platPerHr)], ["food net", int(r.foodNet)],
     ["lumber", int(r.lumberPerHr), true],
     ...(showResource("ore") ? [["ore", int(r.orePerHr), true]] : []),
     ["mana", int(r.manaPerHr), true], ["gems", int(r.gemPerHr || 0), true],
     ["research", int(r.techPerHr || 0), true],
+    ...fleets.map(([name, , rate]) => [name, shipCount(rate), true]),
   ]);
   html += group("resources", [
     ["platinum", int(r.platinum)], ["food", int(r.food)], ["lumber", int(r.lumber)],
@@ -700,11 +731,12 @@ function stateBlock(r, isFinal) {
     ["mana", int(r.mana)], ["gems", int(r.gems)],
     ["research", int(r.tech || 0)],
     ["prestige", int(r.prestige || 0), true],
-    ...((r.boats || 0) > 0 ? [["boats", int(r.boats), true]] : []),
+    ...fleets.map(([name, count]) => [name, shipCount(count), true]),
+    ...(r.treasureHunt?.returnHour ? [["treasure hunt", `returns H${int(r.treasureHunt.returnHour)}`, true]] : []),
   ]);
   if (r.spells.length) html += `<div class="stat-group"><h3>active spells</h3><div class="spellbar">${r.spells.map((s) => `<span class="spell"><span class="dot" style="background:${col.mana}"></span>${s.key.replace("_", " ")} ${s.dur}h</span>`).join("")}</div></div>`;
   if ((r.events || []).length) html += `<div class="stat-group"><h3>scenario events</h3><div class="event-readout">${r.events.map((event) => event.type === "invasion"
-    ? `<div><b>invasion</b> · ${int(event.landTotal)} acres · ${int((event.casualties || []).reduce((a, n) => a + n, 0))} casualties${event.landReturnHour ? ` · land H${event.landReturnHour}` : ""}</div>`
+    ? `<div><b>invasion</b> · ${int(event.landTotal)} acres${event.warshipsSent ? ` · ${int(event.warshipsSent)} warships` : ""} · ${int((event.casualties || []).reduce((a, n) => a + n, 0))} casualties${event.landReturnHour ? ` · land H${event.landReturnHour}` : ""}</div>`
     : `<div><b>prestige</b> · ${event.prestige >= 0 ? "+" : ""}${int(event.prestige)}</div>`).join("")}</div></div>`;
   return html;
 }
@@ -747,7 +779,9 @@ function employmentBlock(r) {
   } else if (structuralUnfilled > 0) {
     const homes = Math.ceil(structuralUnfilled / hph);
     kind = "warn"; head = `${int(structuralUnfilled)} jobs unstaffable`;
-    detail = `+${homes} home${homes === 1 ? "" : "s"} raises the cap (or barracks to re-house troops)`;
+    detail = r.constructibleBuildings.includes("home")
+      ? `+${homes} home${homes === 1 ? "" : "s"} raises the cap`
+      : "Keep more home terrain barren to make room for peasants.";
   } else if (open > 0) {
     kind = "info"; head = `${int(open)} open jobs`;
     detail = `peasants still growing into them`;

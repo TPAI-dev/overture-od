@@ -30,12 +30,17 @@
         "prestige": 250,
         "morale": 100
     },
+    "attackerSpells": [],
+    "attackerTechs": [],
     "unitsSent": {
         "1": 0,
         "2": 0,
         "3": 0,
         "4": 4000
     },
+    "warships": 0,
+    "discounted_land": null,
+    "prestige_range_sweep": null,
     "computed": {
         "range": 95,
         "in_range": true,
@@ -43,6 +48,15 @@
         "temple_reduction": 0,
         "dp_with_temples": 27105.263157894737,
         "land_lost": 55,
+        "land_lost_by_type": {
+            "plain": 53,
+            "hill": 2
+        },
+        "land_gained_by_type": {
+            "plain": 106,
+            "hill": 4
+        },
+        "boats_captured": 0,
         "success": false,
         "prestige_gain": 72,
         "prestige_loss": -13,
@@ -53,6 +67,19 @@
         "defender_units_lost": {
             "draftees": 15,
             "2": 123
-        }
+        },
+        "converted_units": {},
+        "plunder": {},
+        "salvage": {},
+        "attacker_research_points": 0,
+        "research_return_hours": null,
+        "return_hours": {
+            "1": 12,
+            "2": 12,
+            "3": 12,
+            "4": 9
+        },
+        "slowest_return_hours": 9,
+        "resource_return_hours": 12
     }
 }

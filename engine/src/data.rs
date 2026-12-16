@@ -9,10 +9,10 @@ use serde::Deserialize;
 use serde_json::Value;
 
 /// Stable identity for the game-data package compiled into this binary.
-pub const ENGINE_RULESET_ID: &str = "round52";
-pub const ENGINE_RULESET_ROUND: i64 = 52;
-pub const ENGINE_SOURCE_TAG: &str = "1.52.0";
-pub const ENGINE_SOURCE_COMMIT: &str = "e7d3db4268ed176674a7fba44188b95d8c554595";
+pub const ENGINE_RULESET_ID: &str = "round53";
+pub const ENGINE_RULESET_ROUND: i64 = 53;
+pub const ENGINE_SOURCE_TAG: &str = "1.53.0";
+pub const ENGINE_SOURCE_COMMIT: &str = "143f0b16b3724307b790796f732bd5093ce103d6";
 
 #[derive(Deserialize, Default, Clone)]
 pub struct Tech {
@@ -86,6 +86,8 @@ pub struct Spell {
     /// Mana cost coefficient: mana = round(cost_mana * total_land).
     #[serde(default)]
     pub cost_mana: f64,
+    #[serde(default)]
+    pub cost_strength: i64,
     /// Active duration in ticks once cast.
     #[serde(default)]
     pub duration: i64,
@@ -108,19 +110,98 @@ fn default_true() -> bool {
     true
 }
 
+/// HeroHelper::getClasses defines XP sources and class requirements.
+#[derive(Deserialize, Default, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct HeroClass {
+    pub name: String,
+    pub class_type: String,
+    pub enabled: bool,
+    pub xp: HashMap<String, f64>,
+    #[serde(default)]
+    pub ops_xp_cap: Option<f64>,
+    #[serde(default)]
+    pub daily_battle_xp: i64,
+    #[serde(default)]
+    pub tournament_win_xp: i64,
+    #[serde(default)]
+    pub requirement_stat: String,
+    #[serde(default)]
+    pub requirement_value: i64,
+}
+
+/// HeroHelper::getSkills defines the signed percentage per purchased rank.
+#[derive(Deserialize, Default, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct HeroSkill {
+    pub name: String,
+    pub enabled: bool,
+    pub perk_type: String,
+    pub coefficient: f64,
+}
+
+/// A hero upgrade from the loaded ruleset. Perks apply UNCONDITIONALLY once
+/// unlocked (Hero::getPerkValue sums across all unlocked upgrades — no class
+/// filter, no shrine multiplier, no inactive halving).
+#[derive(Deserialize, Default, Clone)]
+pub struct HeroUpgrade {
+    #[serde(default)]
+    pub name: String,
+    /// Hero level required to unlock.
+    #[serde(default)]
+    pub level: i64,
+    /// "doctrine", "directive"/"effect"/"immediate" (class-granted), "item"/"magic".
+    #[serde(default)]
+    pub r#type: String,
+    #[serde(default)]
+    pub classes: Vec<String>,
+    #[serde(default = "default_true")]
+    pub active: bool,
+    #[serde(default)]
+    pub perks: HashMap<String, f64>,
+}
+
+#[derive(Deserialize, Default, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct HeroConstants {
+    pub renown_per_level: i64,
+    pub renown_per_rank: i64,
+    pub max_skill_rank: i64,
+    pub class_change_renown_loss: f64,
+    pub bonus_per_shrine: f64,
+    pub bonus_per_shrine_max: f64,
+    pub default_ops_xp_cap: f64,
+    pub bounty_daily_limit: i64,
+    pub bounty_reward_rp: i64,
+    pub bounty_reward_xp: i64,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HeroData {
+    #[serde(default)]
+    pub classes: HashMap<String, HeroClass>,
+    pub skills: HashMap<String, HeroSkill>,
+    #[serde(default)]
+    pub upgrades: HashMap<String, HeroUpgrade>,
+    /// XP threshold to REACH each level (index = level, [0]=0 … [12]=8000).
+    /// Level = highest index whose threshold ≤ experience (HeroCalculator::getExperienceLevel).
+    #[serde(default)]
+    pub experience_levels: Vec<f64>,
+    #[serde(default)]
+    pub constants: HeroConstants,
+}
+
 /// One admin-declared round perk (PHP `round_perks` row, `RoundPerk` model):
-/// a flat percentage/raw value summed into the matching calculator channel for
-/// every dominion whose race alignment matches, on round days
-/// `from_day..=until_day` (either bound optional), and never before the round
-/// has started. The public simulator currently consumes `invest_bonus` and
-/// `tech_production`, the two channels enabled in the pinned ruleset.
+/// Numeric bonuses require the round to have started. Building and treasure
+/// switches can apply during protection before the round starts.
 #[derive(serde::Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RoundPerk {
     #[serde(default)]
     pub name: String,
     pub key: String,
-    pub value: f64,
+    pub value: PerkValue,
     /// `Some("good")` / `Some("evil")` or `None` for every race.
     #[serde(default)]
     pub alignment: Option<String>,
@@ -130,6 +211,31 @@ pub struct RoundPerk {
     pub until_day: Option<i64>,
 }
 
+/// Building switches carry a building key. The API also emits numeric values as text.
+#[derive(serde::Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum PerkValue {
+    Number(f64),
+    Text(String),
+}
+impl Default for PerkValue {
+    fn default() -> Self {
+        Self::Number(0.0)
+    }
+}
+impl PerkValue {
+    pub fn number(&self) -> f64 {
+        match self {
+            Self::Number(n) => *n,
+            Self::Text(v) => v
+                .trim()
+                .parse()
+                .ok()
+                .filter(|n: &f64| n.is_finite())
+                .unwrap_or(0.0),
+        }
+    }
+}
 impl RoundPerk {
     /// `RoundPerk::isActiveOnDay` (inclusive bounds) && `matchesAlignment`.
     pub fn applies(&self, alignment: &str, day: i64) -> bool {
@@ -169,6 +275,7 @@ pub struct GameData {
     pub races: HashMap<String, Race>,
     pub spells: HashMap<String, Spell>,
     pub ruleset: RulesetConfig,
+    pub heroes: HeroData,
     /// Source-playable races disabled by live administration.
     pub live_disabled: HashSet<String>,
 }
@@ -210,6 +317,8 @@ fn load() -> GameData {
     }
     let spells: HashMap<String, Spell> =
         serde_json::from_str(embedded("spells.json")).expect("parse spells.json");
+    let heroes: HeroData =
+        serde_json::from_str(embedded("heroes.json")).expect("parse heroes.json");
     let ruleset: RulesetConfig =
         serde_json::from_str(embedded("ruleset.json")).expect("parse ruleset.json");
     let live_disabled: HashSet<String> =
@@ -218,9 +327,64 @@ fn load() -> GameData {
         techs,
         races,
         spells,
+        heroes,
         ruleset,
         live_disabled,
     }
+}
+
+/// Hero class by key, or None.
+pub fn hero_class(key: &str) -> Option<&'static HeroClass> {
+    get().heroes.classes.get(key)
+}
+
+pub fn hero_skill(key: &str) -> Option<&'static HeroSkill> {
+    get().heroes.skills.get(key)
+}
+
+/// Hero upgrade by key, or None.
+pub fn hero_upgrade(key: &str) -> Option<&'static HeroUpgrade> {
+    get().heroes.upgrades.get(key)
+}
+
+/// Sum of `perk` across a set of unlocked hero-upgrade keys (percentage points).
+/// Mirrors `Hero::getPerkValue`: unconditional sum, no class filter,
+/// no shrine multiplier, no inactive halving.
+pub fn hero_upgrade_perk(unlocked: &[String], perk: &str) -> f64 {
+    let d = get();
+    unlocked
+        .iter()
+        .filter_map(|k| d.heroes.upgrades.get(k))
+        .filter_map(|u| u.perks.get(perk))
+        .sum()
+}
+
+/// Hero constants from the loaded ruleset's HeroCalculator/BountyService.
+pub fn hero_constants() -> &'static HeroConstants {
+    &get().heroes.constants
+}
+
+/// XP → level (HeroCalculator::getExperienceLevel): highest level whose
+/// threshold ≤ experience. Level 12 is the cap.
+pub fn hero_level_for_xp(xp: f64) -> i64 {
+    let levels = &get().heroes.experience_levels;
+    let mut level = 0i64;
+    for (idx, threshold) in levels.iter().enumerate() {
+        if xp >= *threshold {
+            level = idx as i64;
+        } else {
+            break;
+        }
+    }
+    level
+}
+
+/// XP threshold to REACH `level` (HeroCalculator::getExperienceLevels lookup);
+/// clamped to the table. Used by the class-switch XP-capping rule.
+pub fn hero_level_xp(level: i64) -> f64 {
+    let levels = &get().heroes.experience_levels;
+    let idx = level.clamp(0, levels.len() as i64 - 1) as usize;
+    levels[idx]
 }
 
 /// Is `race_key` offered by the current live ruleset?
@@ -325,6 +489,30 @@ pub fn spell_cost_mana(spell: &str) -> f64 {
         .get(spell)
         .map(|sp| sp.cost_mana)
         .unwrap_or(0.0)
+}
+
+pub fn spell_cost_strength(spell: &str) -> i64 {
+    get()
+        .spells
+        .get(spell)
+        .map(|sp| sp.cost_strength)
+        .unwrap_or(0)
+}
+
+pub fn spell_is_self(spell: &str) -> bool {
+    get()
+        .spells
+        .get(spell)
+        .map(|sp| sp.category == "self")
+        .unwrap_or(false)
+}
+
+pub fn spell_is_racial(spell: &str) -> bool {
+    get()
+        .spells
+        .get(spell)
+        .and_then(|sp| sp.races.as_ref())
+        .is_some()
 }
 
 /// Active duration (ticks) of a spell once cast; defaults to 12.
@@ -456,7 +644,7 @@ mod tests {
         assert_eq!(get().ruleset.source_tag, ENGINE_SOURCE_TAG);
         assert_eq!(get().ruleset.source_commit, ENGINE_SOURCE_COMMIT);
         let live: HashSet<String> = live_race_keys().into_iter().collect();
-        assert_eq!(live.len(), 21, "round 52 offers 21 races");
+        assert_eq!(live.len(), 21, "round 53 offers 21 races");
 
         // Reworked races: the LIVE variant is the `*-rework` key, never the classic.
         for (classic, rework) in [
@@ -475,6 +663,10 @@ mod tests {
             );
             assert!(!live.contains(classic));
         }
+
+        assert!(get().races["pirate"].playable);
+        assert!(!is_live_race("pirate"));
+        assert!(round_perks().is_empty());
 
         // Planewalker is disabled directly in the tagged source.
         assert!(!get()

@@ -1,4 +1,4 @@
-// techdata.js — GENERATED from data/techs.json (pinned round-52 tech tree, 66 nodes).
+// techdata.js — GENERATED from data/techs.json (pinned round-53 tech tree, 66 nodes).
 // PREVIEW-ONLY: the real desktop app gets this graph (with x/y/perks) from the bit-exact
 // engine via the `meta` Tauri command; this copy exists solely so the browser mock can render
 // the same tech-tree tab. Regenerate if data/techs.json changes (it only changes per round).
@@ -29,7 +29,7 @@ export const TECHS = [
   { key: "tech_14_3", name: "Wizard Nexus", x: 14, y: 3, perks: { "wizard_strength_recovery": 1 }, requires: ["tech_15_1", "tech_16_3", "tech_13_5"] },
   { key: "tech_14_7", name: "Architect's Flourish", x: 14, y: 7, perks: { "construction_platinum_cost": -10 }, requires: ["tech_15_5", "tech_16_7"] },
   { key: "tech_15_1", name: "Sneaky Spies", x: 15, y: 1, perks: { "theft_gains": 10, "spy_losses": -15 }, requires: ["tech_13_1", "tech_17_1", "tech_14_3"] },
-  { key: "tech_15_13", name: "Rations", x: 15, y: 13, perks: { "extra_barren_max_population": 2, "food_consumption": -2.5 }, requires: ["tech_14_11", "tech_16_11", "tech_14_15"] },
+  { key: "tech_15_13", name: "Rations", x: 15, y: 13, perks: { "barren_population": 2, "food_consumption": -2.5 }, requires: ["tech_14_11", "tech_16_11", "tech_14_15"] },
   { key: "tech_15_5", name: "Explorer's Guile", x: 15, y: 5, perks: { "explore_platinum_cost": -7.5, "explore_draftee_cost": -2 }, requires: ["tech_14_7"] },
   { key: "tech_15_9", name: "Dark Artistry", x: 15, y: 9, perks: { "spy_strength_recovery": 1, "wizard_strength_recovery": 1 }, requires: ["tech_13_9", "tech_17_9"] },
   { key: "tech_16_11", name: "Survivalist Mentality", x: 16, y: 11, perks: { "casualties": -5, "prestige_gains": 7.5 }, requires: ["tech_17_9", "tech_15_13"] },

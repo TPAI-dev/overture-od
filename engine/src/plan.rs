@@ -43,8 +43,28 @@ pub struct Scenario {
     pub round_perks: Option<Vec<data::RoundPerk>>,
 }
 
+impl Scenario {
+    /// A past, explicit oracle start pins the date while the PHP service
+    /// advances ticks. Ordinary plans use the moving OVERTURE clock.
+    pub fn round_day_for_hour(&self, hour: i64) -> i64 {
+        if let Some(days) = self
+            .round_start
+            .as_deref()
+            .and_then(|s| s.trim().strip_prefix('-'))
+            .and_then(|s| s.strip_suffix(" days").or_else(|| s.strip_suffix(" day")))
+            .and_then(|s| s.parse::<i64>().ok())
+            .filter(|days| *days >= 0)
+        {
+            days.saturating_add(1)
+        } else {
+            round_day_for_hour(self.days_late, hour)
+        }
+    }
+}
+
 pub fn start_state(sc: &Scenario) -> DominionState {
     let mut s = config::start_state(&sc.protection_type, sc.days_late, &sc.race);
+    s.round_day = sc.round_day_for_hour(0);
     if sc.round_start.is_some() || sc.round_perks.is_some() {
         s.round_perks = Some(sc.round_perks.clone().unwrap_or_default());
         if sc
@@ -58,16 +78,36 @@ pub fn start_state(sc: &Scenario) -> DominionState {
     s
 }
 
-/// Current round day for an OVERTURE hour. Hour 1 starts day 1, with the daily
-/// boundary repeating at hours 25, 49, 73, and so on. A late start shifts that
-/// clock by the number of completed round days used for its starting resources.
+/// On-time protection happens before the round starts. Round::daysInRound
+/// returns 1 before the start and throughout the first 24 live hours.
+/// Late starts already have a running calendar at their first action.
 pub fn round_day_for_hour(days_late: i64, hour: i64) -> i64 {
-    days_late.max(0) + 1 + (hour.max(1) - 1) / 24
+    let first_hour = if days_late > 0 {
+        1
+    } else {
+        scenario_event::FIRST_EVENT_HOUR
+    };
+    1 + days_late.max(0) + hour.saturating_sub(first_hour).max(0) / 24
 }
 
 /// Run a scenario, returning one snapshot per oracle step.
 pub fn run(sc: &Scenario) -> Vec<DominionState> {
-    run_with_events(sc, &[]).expect("empty scenario event replay cannot fail")
+    run_with_events(sc, &[]).expect("invalid scenario")
+}
+
+fn apply_checked_action(s: &mut DominionState, a: &Value) -> Result<(), String> {
+    if a["type"] == "treasure_hunt" && !crate::treasure::can_send(s) {
+        return Err("treasure hunt requires an enabled round, day 4 or later, protection finished, a whole ship and no active expedition".into());
+    }
+    if a["type"] == "construct" {
+        for (key, value) in a["data"].as_object().into_iter().flatten() {
+            if value.as_i64().is_some_and(|v| v > 0) && !can_construct(s, key) {
+                return Err(format!("cannot construct {key} on day {}", s.round_day));
+            }
+        }
+    }
+    apply_action(s, a);
+    Ok(())
 }
 
 /// Checked scenario-event replay used by OVERTURE. Events are passed beside the
@@ -80,6 +120,9 @@ pub fn run_with_events(
     let mut s = start_state(sc);
     let mut steps = Vec::new();
 
+    if let Some(err) = opening_build_error_for_state(&s, &sc.opening_build) {
+        return Err(err);
+    }
     steps.push(s.clone()); // "created"
 
     apply_starting_buildings(&mut s, &sc.opening_build);
@@ -92,10 +135,9 @@ pub fn run_with_events(
     steps.push(s.clone()); // "building_phase_done"
 
     for (index, actions) in sc.ticks.iter().enumerate() {
-        let round_day = round_day_for_hour(sc.days_late, index as i64 + 1);
-        s.round_day = round_day;
+        s.round_day = sc.round_day_for_hour(index as i64 + 1);
         for a in actions {
-            apply_action_at_round_day(&mut s, a, round_day);
+            apply_checked_action(&mut s, a)?;
         }
         protection_tick(&mut s);
         steps.push(s.clone());
@@ -109,10 +151,9 @@ pub fn run_with_events(
         // Out of protection from here on: enable racial spells that require OOP
         // and the live round perks before applying this boundary's actions.
         s.protection_finished = true;
-        let round_day = round_day_for_hour(sc.days_late, sc.ticks.len() as i64 + 1);
-        s.round_day = round_day;
+        s.round_day = sc.round_day_for_hour(sc.ticks.len() as i64 + 1);
         for a in &sc.oop_actions {
-            apply_action_at_round_day(&mut s, a, round_day);
+            apply_checked_action(&mut s, a)?;
         }
         steps.push(s.clone());
     }
@@ -121,13 +162,12 @@ pub fn run_with_events(
     // scenario events applied after actions and before `post_oop_tick`.
     for (index, actions) in sc.post_oop_ticks.iter().enumerate() {
         let hour = scenario_event::FIRST_EVENT_HOUR + index as i64;
-        let round_day = round_day_for_hour(sc.days_late, hour);
-        s.round_day = round_day;
+        s.round_day = sc.round_day_for_hour(hour);
         for a in actions {
-            apply_action_at_round_day(&mut s, a, round_day);
+            apply_checked_action(&mut s, a)?;
         }
         scenario_event::apply_events_for_hour(&mut s, events, hour)?;
-        post_oop_tick(&mut s);
+        post_oop_tick(&mut s, index + 1);
         steps.push(s.clone());
     }
     Ok(steps)
@@ -143,15 +183,6 @@ fn one_kv(key: String, val: Value) -> Value {
     let mut m = serde_json::Map::new();
     m.insert(key, val);
     Value::Object(m)
-}
-
-fn overture_home_land_type(race: &str) -> String {
-    data::get()
-        .races
-        .get(race)
-        .map(|r| r.home_land_type.clone())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "plain".to_string())
 }
 
 /// Reshape one OVERTURE shorthand action (the editor/import form) into the engine
@@ -224,7 +255,7 @@ pub fn scenario_value_from_overture_plan(plan_in: &Value) -> Value {
         .and_then(Value::as_str)
         .unwrap_or("human")
         .to_string();
-    let home = overture_home_land_type(&race);
+    let home = calc::race_home_land_type(&race);
     let opening = plan_in.get("opening").cloned().unwrap_or_else(|| json!({}));
     let hours = plan_in
         .get("hours")
@@ -237,7 +268,7 @@ pub fn scenario_value_from_overture_plan(plan_in: &Value) -> Value {
             let acts = hour.as_array().cloned().unwrap_or_default();
             Value::Array(
                 acts.iter()
-                    .map(|a| reshape_overture_action(a, &home))
+                    .map(|a| reshape_overture_action(a, home))
                     .collect(),
             )
         })
@@ -285,7 +316,7 @@ pub fn scenario_value_from_overture_plan(plan_in: &Value) -> Value {
         .cloned()
         .unwrap_or_default()
         .iter()
-        .map(|a| reshape_overture_action(a, &home))
+        .map(|a| reshape_overture_action(a, home))
         .collect();
     json!({
         "race": race,
@@ -330,18 +361,12 @@ fn protection_tick(s: &mut DominionState) {
     }
 }
 
-/// One post-protection hour. Mirrors `protection_tick`
-/// but for the post-OOP clock: the real game keeps resetting the daily plat/land bonus on
-/// the round-start wall-clock hour, which is the arithmetic continuation of the protection
-/// resets — protection lands them at game-hours 24 and 48 (`protection_ticks_remaining` 24
-/// and 0), so post-OOP they continue at 72 and 96, i.e. `remaining % 24 == 0`. The counter
-/// decrements past 0 here purely as that 24h clock (matches the oracle, which never clamps
-/// it post-protection). `tick::tick` has no protection gating, so the economy continues
-/// oracle-exactly.
-fn post_oop_tick(s: &mut DominionState) {
+/// Daily bonuses reset every 24 post-protection hours, independently of
+/// the protection countdown, which stops at zero.
+fn post_oop_tick(s: &mut DominionState, hours_elapsed: usize) {
     s.protection_finished = true;
-    s.protection_ticks_remaining -= 1; // intentionally unclamped — the 24h daily-bonus clock
-    if s.protection_ticks_remaining % 24 == 0 {
+    s.protection_ticks_remaining = (s.protection_ticks_remaining - 1).max(0);
+    if hours_elapsed % 24 == 0 {
         s.daily_platinum = false;
         s.daily_land = false;
     }
@@ -377,12 +402,16 @@ pub fn apply_action_at_round_day(s: &mut DominionState, a: &Value, round_day: i6
             s.military_draftees -= draftee_per * total;
             let drop = (1).max(crate::rounding::rfloor((total as f64 + 2.0) / 3.0));
             s.morale -= drop.min(s.morale);
+            crate::hero::gain_exploration_xp(s, total);
         }
         "construct" => {
             let mut total = 0i64;
             if let Some(data) = a["data"].as_object() {
                 for (k, v) in data {
                     let n = v.as_i64().unwrap_or(0);
+                    if n <= 0 || !can_construct(s, k) {
+                        continue;
+                    }
                     total += n;
                     s.queue.push(QueueEntry {
                         source: "construction".into(),
@@ -438,28 +467,7 @@ pub fn apply_action_at_round_day(s: &mut DominionState, a: &Value, round_day: i6
         }
         "spell" => {
             if let Some(key) = a["spell"].as_str() {
-                // LIVE self-spells this race may cast right now (data-driven: common
-                // Harmony/Midas/… + racial Miner's Sight / Alchemist Frost / Howling). Casting
-                // is context-aware: `invalid_protection` spells (Undead-rework's Death and Decay,
-                // Dark-Elf's Spellwright's Calling) are refused UNDER protection but become
-                // castable once `protection_finished` (post-OOP). Mirrors SpellActionService.
-                if data::spell_castable_in_context(key, &s.race, s.protection_finished) {
-                    let land = s.total_land();
-                    let mana_cost =
-                        crate::rounding::round_int(data::spell_cost_mana(key) * land as f64);
-                    if s.resource_mana >= mana_cost {
-                        s.resource_mana -= mana_cost;
-                        let dur = data::spell_duration(key);
-                        if let Some(sp) = s.spells.iter_mut().find(|sp| sp.key == key) {
-                            sp.duration = dur;
-                        } else {
-                            s.spells.push(crate::state::ActiveSpell {
-                                key: key.to_string(),
-                                duration: dur,
-                            });
-                        }
-                    }
-                }
+                crate::spell::cast_self_spell(s, key);
             }
         }
         "improve" => {
@@ -528,14 +536,25 @@ pub fn apply_action_at_round_day(s: &mut DominionState, a: &Value, round_day: i6
                 }
             }
         }
+        "treasure_hunt" => {
+            crate::treasure::send(s);
+        }
         "bank" => {
             let source = a["source"].as_str().unwrap_or("");
             let target = a["target"].as_str().unwrap_or("");
             let amount = a["amount"].as_i64().unwrap_or(0);
+            let mana_rate = data::hero_upgrade_perk(&s.hero_upgrades, "exchange_mana");
+            if (source == "resource_mana" || target == "resource_mana") && mana_rate <= 0.0 {
+                return;
+            }
             let amt = amount.min(resource_get(s, source)).max(0);
             if amt > 0 {
-                let gained =
-                    crate::rounding::rfloor(amt as f64 * bank_sell(source) * bank_buy(target));
+                let gained = crate::rounding::rfloor(
+                    amt as f64
+                        * bank_sell(source, mana_rate)
+                        * bank_buy(target)
+                        * (1.0 + calc::tp(s, "exchange_bonus") / 100.0),
+                );
                 resource_set(s, source, resource_get(s, source) - amt);
                 resource_set(s, target, resource_get(s, target) + gained);
             }
@@ -545,14 +564,22 @@ pub fn apply_action_at_round_day(s: &mut DominionState, a: &Value, round_day: i6
                 s.draft_rate = r;
             }
         }
-        // Raze buildings -> barren land. Instant, free (refund/discount only with
-        // destruction techs/heroes = none here); 15%-DP-loss cap is skipped under
-        // protection. DestroyActionService.php.
         "destroy" => {
             if let Some(data) = a["data"].as_object() {
                 for (k, v) in data {
                     let b = k.strip_prefix("building_").unwrap_or(k);
-                    add_building(s, b, -v.as_i64().unwrap_or(0));
+                    let count = v.as_i64().unwrap_or(0);
+                    if matches!(
+                        b,
+                        "dock" | "gryphon_nest" | "guard_tower" | "smithy" | "temple"
+                    ) && data::hero_upgrade_perk(&s.hero_upgrades, "raze_mod_building_discount")
+                        > 0.0
+                        && count > 0
+                        && count <= calc::building_by_type(s, b)
+                    {
+                        s.discounted_land += count;
+                    }
+                    add_building(s, b, -count);
                 }
             }
         }
@@ -585,6 +612,58 @@ pub fn apply_action_at_round_day(s: &mut DominionState, a: &Value, round_day: i6
                     s.techs.push(key.to_string());
                 }
             }
+        }
+        // --- hero actions (HeroActionService; rules in crate::hero) ---
+        "create_hero" => {
+            if let Some(class) = a["class"].as_str() {
+                crate::hero::create_hero(s, class);
+            }
+        }
+        "hero_class" => {
+            if let Some(class) = a["class"].as_str() {
+                let choices = a
+                    .get("upgrades")
+                    .map(|value| serde_json::from_value::<Vec<String>>(value.clone()))
+                    .transpose();
+                if let Ok(choices) = choices {
+                    let choices = choices.unwrap_or_default();
+                    if s.round_started || s.protection_finished {
+                        crate::hero::change_class_with_upgrades(s, class, &choices);
+                    } else if choices.is_empty() {
+                        crate::hero::change_class_pre_round(s, class);
+                    }
+                }
+            }
+        }
+        "hero_skill" => {
+            if let Some(key) = a["key"].as_str() {
+                crate::hero::rank_up_skill(s, key);
+            }
+        }
+        "hero_upgrade" => {
+            if let Some(key) = a["upgrade"].as_str() {
+                crate::hero::unlock_upgrade(s, key);
+            }
+        }
+        // Daily bounty run: flat +10 RP / +10 hero XP per bounty (≤ 8/day).
+        "bounties" => {
+            let count = a["count"]
+                .as_i64()
+                .unwrap_or(crate::data::hero_constants().bounty_daily_limit);
+            crate::hero::collect_bounties(s, count);
+        }
+        "set_hero_xp" => {
+            crate::hero::set_experience(s, a["xp"].as_f64().unwrap_or_default());
+        }
+        "hero_battle" => crate::hero::gain_battle_xp(s),
+        "hero_tournament_win" => crate::hero::gain_tournament_win_xp(s),
+        // XP from the info ops themselves (strength spent).
+        "ops_xp" => {
+            crate::hero::gain_ops_xp(
+                s,
+                a["value"].as_f64().unwrap_or(0.0),
+                a["source"].as_str().unwrap_or("magic"),
+            );
         }
         // Oracle-parity fixture setup only: mirror the harness's force-filled
         // dominion columns so focused golden vectors can skip unrelated buildup.
@@ -627,8 +706,8 @@ pub fn apply_action_at_round_day(s: &mut DominionState, a: &Value, round_day: i6
         "claim_land" => {
             // One claim per day (see claim_platinum) — guard against a double-mint of land.
             if !s.daily_land {
-                let home = home_land(s); // race's home land type (DailyBonusesActionService)
-                add_land(s, &home, 20);
+                let home = calc::race_home_land_type(&s.race); // race's home land type (DailyBonusesActionService)
+                add_land(s, home, 20);
                 s.daily_land = true;
             }
         }
@@ -646,12 +725,14 @@ fn add_resource_bare(s: &mut DominionState, res: &str, delta: i64) {
         "mana" => s.resource_mana += delta,
         "lumber" => s.resource_lumber += delta,
         "gems" => s.resource_gems += delta,
+        "boats" => s.resource_boats += delta as f64,
         _ => {}
     }
 }
 
-fn bank_sell(k: &str) -> f64 {
+fn bank_sell(k: &str, mana_rate: f64) -> f64 {
     match k {
+        "resource_mana" => mana_rate,
         "resource_platinum" | "resource_lumber" | "resource_ore" => 0.5,
         "resource_gems" => 2.0,
         _ => 0.0,
@@ -737,37 +818,11 @@ fn clear_land(s: &mut DominionState) {
     s.land_water = 0;
 }
 
-fn home_land(s: &DominionState) -> String {
-    data::get()
-        .races
-        .get(&s.race)
-        .map(|race| race.home_land_type.clone())
-        .filter(|land| !land.is_empty())
-        .unwrap_or_else(|| "plain".to_string())
-}
-
-fn building_land(s: &DominionState, b: &str) -> String {
-    if b == "home" {
-        return home_land(s);
-    }
-    match b {
-        "alchemy" | "farm" | "smithy" | "masonry" => "plain",
-        "tower" | "wizard_guild" | "temple" => "swamp",
-        "ore_mine" | "gryphon_nest" => "mountain",
-        "guard_tower" | "factory" | "shrine" | "barracks" => "hill",
-        "lumberyard" | "forest_haven" => "forest",
-        "diamond_mine" | "school" => "cavern",
-        "dock" => "water",
-        _ => "plain",
-    }
-    .to_string()
-}
-
 /// The building types the engine models (current roster). Keys may appear with or
 /// without a `building_` prefix in opening builds; both forms are accepted. Used to
 /// validate imported openings and to harden `apply_starting_buildings` against unknown
 /// keys — which would otherwise mint barren land with no building behind it.
-pub const KNOWN_BUILDINGS: [&str; 19] = [
+pub const KNOWN_BUILDINGS: [&str; 20] = [
     "home",
     "alchemy",
     "farm",
@@ -787,11 +842,50 @@ pub const KNOWN_BUILDINGS: [&str; 19] = [
     "shrine",
     "barracks",
     "dock",
+    "shipyard",
+];
+
+pub const CONSTRUCTIBLE_BUILDINGS: [&str; 18] = [
+    "home",
+    "alchemy",
+    "farm",
+    "smithy",
+    "masonry",
+    "ore_mine",
+    "gryphon_nest",
+    "tower",
+    "wizard_guild",
+    "temple",
+    "diamond_mine",
+    "school",
+    "lumberyard",
+    "factory",
+    "guard_tower",
+    "shrine",
+    "barracks",
+    "dock",
 ];
 
 /// True if `b` (with or without a `building_` prefix) is a building the engine models.
 pub fn is_known_building(b: &str) -> bool {
     KNOWN_BUILDINGS.contains(&b.trim_start_matches("building_"))
+}
+
+pub fn can_construct(s: &DominionState, building: &str) -> bool {
+    let b = building.strip_prefix("building_").unwrap_or(building);
+    if !KNOWN_BUILDINGS.contains(&b)
+        || (matches!(b, "home" | "barracks") && calc::race_perk(s, "housing_disabled") != 0.0)
+    {
+        return false;
+    }
+    !calc::round_toggle(s, "disable_building", Some(b))
+        && (CONSTRUCTIBLE_BUILDINGS.contains(&b)
+            || calc::round_toggle(s, "enable_building", Some(b)))
+}
+
+/// Default availability without seasonal or racial overrides.
+pub fn is_constructible_building(b: &str) -> bool {
+    CONSTRUCTIBLE_BUILDINGS.contains(&b.trim_start_matches("building_"))
 }
 
 /// The seven land types the engine models. Keys may appear with or without a `land_`
@@ -809,8 +903,7 @@ pub fn is_known_land(t: &str) -> bool {
 pub const KNOWN_IMPROVEMENTS: [&str; 6] =
     ["science", "keep", "forges", "walls", "spires", "harbor"];
 
-/// Normal castle investments. Mana is deliberately excluded: investing mana is
-/// hero-gated in the game, while OVERTURE does not model heroes.
+/// Normal castle investments. Transmutation permits mana exchange at the bank.
 pub const INVESTMENT_RESOURCES: [&str; 4] = ["platinum", "lumber", "ore", "gems"];
 
 pub fn is_known_improvement(improvement: &str) -> bool {
@@ -966,6 +1059,12 @@ fn overture_action_error(a: &Value, where_: &str) -> Option<String> {
 /// honest-overspend display — not an illegal action, so it is left untouched.
 pub fn overture_plan_error(plan: &Value) -> Option<String> {
     if let Some(race) = plan.get("race").and_then(Value::as_str) {
+        if data::get()
+            .live_disabled
+            .contains(&race.to_ascii_lowercase())
+        {
+            return Some(format!("{race} is not available for player plans"));
+        }
         if !race.is_empty() && !data::get().races.contains_key(race) {
             return Some(format!("unknown race: \"{race}\""));
         }
@@ -999,8 +1098,23 @@ pub fn overture_plan_error(plan: &Value) -> Option<String> {
 /// `Some(message)` describing the first problem found, or `None` if the opening is
 /// legal. Rejects unknown building keys and negative counts, and rejects a total that
 /// exceeds `start_land` (which would conjure land out of thin air). A total *under*
-/// `start_land` is legal — the engine auto-fills the remainder with homes.
+/// `start_land` leaves the unused acres barren on the race home terrain.
 pub fn opening_build_error(opening: &HashMap<String, i64>, start_land: i64) -> Option<String> {
+    validate_opening(opening, start_land, is_constructible_building)
+}
+
+pub fn opening_build_error_for_state(
+    s: &DominionState,
+    opening: &HashMap<String, i64>,
+) -> Option<String> {
+    validate_opening(opening, s.total_land(), |b| can_construct(s, b))
+}
+
+fn validate_opening(
+    opening: &HashMap<String, i64>,
+    start_land: i64,
+    allowed: impl Fn(&str) -> bool,
+) -> Option<String> {
     let mut total = 0i64;
     for (building, count) in opening {
         if !is_known_building(building) {
@@ -1011,7 +1125,13 @@ pub fn opening_build_error(opening: &HashMap<String, i64>, start_land: i64) -> O
                 "negative count for {building} in opening build: {count}"
             ));
         }
-        total += *count;
+        if *count > 0 && !allowed(building) {
+            return Some(format!("cannot construct {building} in opening build"));
+        }
+        let Some(next) = total.checked_add(*count) else {
+            return Some("opening total overflow".into());
+        };
+        total = next;
     }
     if total > start_land {
         return Some(format!(
@@ -1023,29 +1143,18 @@ pub fn opening_build_error(opening: &HashMap<String, i64>, start_land: i64) -> O
 
 fn apply_starting_buildings(s: &mut DominionState, opening: &HashMap<String, i64>) {
     let total_land = calc::total_land(s);
-    // Drop unknown keys before summing: an unknown key would otherwise inflate `specified`
-    // (under-filling homes) AND mint barren land in the loop below. The import boundary
-    // already rejects them (`opening_build_error`); this is defense-in-depth for callers
-    // that bypass it. Unknown acreage falls through to the home fill.
-    let mut counts = opening
-        .iter()
-        .filter(|(building, _)| is_known_building(building))
-        .map(|(building, count)| (building.trim_start_matches("building_").to_string(), *count))
-        .collect::<HashMap<_, _>>();
-    let specified = counts.values().copied().sum::<i64>();
-    if specified < total_land {
-        *counts.entry("home".to_string()).or_default() += total_land - specified;
-    }
-
     clear_land(s);
-    for (building, count) in counts {
-        let n = count.max(0);
-        if n == 0 {
+    let mut remaining = total_land;
+    for (key, &count) in opening {
+        let building = key.strip_prefix("building_").unwrap_or(key);
+        if count <= 0 || !can_construct(s, building) {
             continue;
         }
-        add_building(s, &building, n);
-        add_land(s, &building_land(s, &building), n);
+        add_building(s, building, count);
+        add_land(s, calc::building_land_type(&s.race, building), count);
+        remaining -= count;
     }
+    add_land(s, calc::race_home_land_type(&s.race), remaining.max(0));
     s.peasants = calc::max_peasant_population(s);
 }
 
@@ -1070,6 +1179,7 @@ fn add_building(s: &mut DominionState, b: &str, c: i64) {
         "shrine" => s.building_shrine += c,
         "barracks" => s.building_barracks += c,
         "dock" => s.building_dock += c,
+        "shipyard" => s.building_shipyard += c,
         _ => {}
     }
 }

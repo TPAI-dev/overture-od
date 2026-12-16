@@ -5,8 +5,7 @@
 // the buildings on simulate). Distinct from the full build library (saves.js): a build is the entire
 // 48h+ plan; a template is only the opening you reuse across builds.
 //
-// Persisted to localStorage, which works in BOTH the browser preview and the Tauri webview — so this
-// needs NO backend command and ships identically in the public (no-swarm) and private builds.
+// Both the browser preview and the desktop app store templates in localStorage.
 
 const KEY = "overture.openings.v1";
 const read = () => { try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch { return []; } };

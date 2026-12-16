@@ -4,6 +4,7 @@
 import {
   simulate as mockSimulate,
   meta as mockMeta,
+  PREVIEW_RACES, PREVIEW_RULESET,
   invasionLandGain as mockInvasionLandGain,
 } from "./mock.js";
 
@@ -19,31 +20,20 @@ export const engine = {
   // The mock fallback is browser-preview-only (!TAURI).
   async races() {
     if (TAURI) return await invoke("races");
-    // Browser-preview-only fallback. Mirror the LIVE round-52 roster (21 races):
-    // reworked races use their `*-rework` key (the live variant), classics/legacy
-    // are excluded, and Planewalker is disabled by source data this round.
-    return [
-      "human", "dwarf", "goblin", "halfling", "orc", "sylvan", "lizardfolk",
-      "firewalker", "icekin", "gnome", "troll", "merfolk", "demon", "lycanthrope",
-      "vampire", "dark-elf-rework", "kobold-rework", "nomad-rework", "spirit-rework",
-      "undead-rework", "wood-elf-rework",
-    ];
+    return PREVIEW_RACES;
   },
 
   // race -> { units:[…], techs:[…], buildingLand:{…} }  (static labels for the editor)
-  async meta(race) {
-    if (TAURI) return await invoke("meta", { race });
-    return mockMeta(race);
+  async meta(race, roundPerks = null) {
+    if (TAURI) return await invoke("meta", { race, roundPerks });
+    return mockMeta(race, roundPerks);
   },
 
   async capabilities() {
     if (TAURI) return await invoke("capabilities");
     return {
       swarm: false,
-      ruleset: {
-        id: "round52", round: 52, sourceTag: "1.52.0",
-        sourceCommit: "e7d3db4268ed176674a7fba44188b95d8c554595",
-      },
+      ruleset: PREVIEW_RULESET,
     };
   },
 
@@ -87,17 +77,6 @@ export const engine = {
   // ~/Documents/OVERTURE/saves so a caller can never reach an arbitrary file.
   async loadBuild(name) { return TAURI ? await invoke("load_build", { name }) : null; },
   async deleteSave(name) { return TAURI ? await invoke("delete_save", { name }) : null; },
-  // ───────── build storage + autosave (desktop filesystem under ~/Documents/OVERTURE) ─────────
-  // These return null in the browser preview so saves.js falls back to localStorage. The desktop
-  // app reads/writes real *.overture.json files via the Rust backend (no filesystem in a webview).
-  async saveBuild(name, plan) { return TAURI ? await invoke("save_build", { name, plan }) : null; },
-  async listSaves() { return TAURI ? await invoke("list_saves") : null; },
-  // load/delete take the save NAME (not a path): the backend resolves it under
-  // ~/Documents/OVERTURE/saves so a caller can never reach an arbitrary file.
-  async loadBuild(name) { return TAURI ? await invoke("load_build", { name }) : null; },
-  async deleteSave(name) { return TAURI ? await invoke("delete_save", { name }) : null; },
-  async autosave(plan) { if (!TAURI) return; try { await invoke("autosave", { plan }); } catch (_) {} },
-  async latestAutosave() { return TAURI ? await invoke("latest_autosave") : null; },
   async exportExcel(plan) {
     if (!TAURI) throw new Error("Excel export is available in the desktop app");
     return await invoke("export_excel", { plan });

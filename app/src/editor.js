@@ -13,6 +13,7 @@
 // so the row carries honest negatives and feasibility is read directly off them.
 
 import { renderTechTree } from "./techtree.js";
+import { renderHero } from "./hero.js";
 import { listOpenings, saveOpening, deleteOpening, openingAcres } from "./openings.js";
 import { mountHourGrid } from "./hourgrid.js";
 
@@ -110,6 +111,7 @@ export function createEditor(deps) {
     lumber: { key: "lumber", label: "lmbr", c: "--c-lumber", get: (r) => r.lumber },
     ore: { key: "ore", label: "ore", c: "--c-ore", get: (r) => r.ore },
     mana: { key: "mana", label: "mana", c: "--c-mana", get: (r) => r.mana },
+    boats: { key: "boats", label: "boats", c: "--text-dim", get: (r) => Math.floor(r.boats || 0) },
     gems: { key: "gems", label: "gems", c: "--c-gems", get: (r) => r.gems },
     spies: { key: "spies", label: "spies", c: "--text-dim", get: (r) => (r.military || {}).spies || 0 },
     wizards: { key: "wizards", label: "wiz", c: "--text-dim", get: (r) => (r.military || {}).wizards || 0 },
@@ -252,7 +254,7 @@ export function createEditor(deps) {
     const m = row.military || {};
     return {
       platinum: row.platinum, lumber: row.lumber, ore: row.ore, mana: row.mana,
-      gems: row.gems, tech: row.tech || 0, draftees: row.draftees, peasants: row.peasants || 0,
+      boats: row.boats || 0, gems: row.gems, tech: row.tech || 0, draftees: row.draftees, peasants: row.peasants || 0,
       spies: m.spies || 0, assassins: m.assassins || 0,
       wizards: m.wizards || 0, archmages: m.archmages || 0,
       free: { ...row.freeLandByType },
@@ -477,6 +479,9 @@ export function createEditor(deps) {
       case "research": { const t = (meta().techs || []).find((x) => x.key === a.tech); return { desc: `research ${t ? t.name : bld(a.tech)}`, edit: null }; }
       case "claim_platinum": return { desc: "claim platinum", edit: null };
       case "claim_land": return { desc: "claim land", edit: null };
+      case "treasure_hunt": return { desc: "treasure hunt", edit: null };
+      case "create_hero": case "hero_class": case "hero_skill": case "hero_upgrade":
+        return { desc: `${bld(a.type)} · ${bld(a.class || a.key || a.upgrade)}`, edit: null };
       default: return { desc: a.type, edit: null };
     }
   }
@@ -510,23 +515,30 @@ export function createEditor(deps) {
   }
 
   // Hour 0 is the free + instant opening build: fill your 350 starting acres with
-  // ANY buildings — each is auto-zoned to its land type (the engine's openingBuild
-  // places buildings free and the calcs are land-type-agnostic). This is the only
+  // buildings available to this race. Unused acres stay barren. This is the only
   // free build; everything after costs platinum/lumber + 12h via the hour tabs.
   const BLD_FX = {
     home: "+30 housing", alchemy: "+45 plat/hr", farm: "+80 food/hr", smithy: "cheaper training", masonry: "+improvements",
     tower: "+25 mana/hr", temple: "+pop growth", wizard_guild: "+5 mana/hr · wizards",
     ore_mine: "+60 ore/hr", gryphon_nest: "+offense",
-    guard_tower: "+defense", factory: "cheaper build/rezone", shrine: "hero bonus", barracks: "military housing",
-    lumberyard: "+50 lumber/hr", forest_haven: "+25 lumber · spies",
+    guard_tower: "+defense", factory: "cheaper build/rezone", shrine: "skill bonuses and points per level", barracks: "military housing",
+    lumberyard: "+50 lumber/hr", forest_haven: "+25 lumber/hr · fireball protection",
+    shipyard: "readies warships, including while building",
     diamond_mine: "+15 gems/hr", school: "+research points", dock: "+food · boats",
   };
   function renderOpening() {
     const pln = plan();
     pln.opening = pln.opening || {};
-    const allB = Object.keys(meta().buildingLand || {});
+    const perks = pln.roundPerks || meta().ruleset?.roundPerks || [];
+    const shipyards = (p) => p.key === "enable_building" && p.value === "shipyard";
+    const hunts = (p) => p.key === "treasure_hunts";
+    const huntOrders = pln.hours.some((acts) => acts?.some((a) => a.type === "treasure_hunt"));
+    const shipyardsDisabled = perks.some((p) => p.key === "disable_building" && p.value === "shipyard");
+    const shipOrders = [...pln.hours, pln.oopActions || []].some((acts) => acts?.some((a) => a.building === "shipyard" && a.n > 0))
+      || (pln.events || []).some((e) => e.warships > 0);
+    const allB = entryRow().constructibleBuildings;
     const groups = LAND_TYPES.map((t) => [t, allB.filter((b) => buildingLand(b) === t)]).filter(([, bs]) => bs.length);
-    const cur = (b) => pln.opening[b] || 0;
+    const cur = (b) => Number(pln.opening[b]) || 0;
     const total = () => allB.reduce((s, b) => s + cur(b), 0);
     const typeAcres = (t) => allB.filter((b) => buildingLand(b) === t).reduce((s, b) => s + cur(b), 0);
     root.innerHTML = `
@@ -537,11 +549,18 @@ export function createEditor(deps) {
       <div class="ed-budget"><span class="ed-budget-cap">acres placed (free · instant)</span>
         <div class="bud-row">
           <span class="bud-chip" id="chipPlaced" style="--c:var(--c-land)"><i></i><b>0</b><span>/ 350 placed</span></span>
-          <span class="bud-chip" id="chipBarren" style="--c:var(--text-dim)"><i></i><b>0</b><span>→ homes (auto)</span></span>
+          <span class="bud-chip" id="chipBarren" style="--c:var(--text-dim)"><i></i><b>0</b><span>barren ${homeLand()}</span></span>
         </div>
       </div>
       <div class="ed-form">
-        <div class="ed-open-note">Fill your 350 free starting acres with <b>any</b> buildings — each is auto-zoned to its land type (temples → swamp, guard towers → hill, ore mines → mountain…). This is the only free + instant build; everything after costs platinum/lumber + 12h on the hour tabs. The game requires all 350 acres built at the opening, so any acres you don't place <b>auto-fill as homes</b> — destroy + rezone them on later hours to change them.</div>
+        <div class="ed-open-note">Place 1 to 350 free buildings on their required terrain. Shrines use your home terrain. Unused acres stay <b>barren ${homeLand()}</b>. Later construction costs platinum and lumber and takes 12 hours.</div>
+        <div class="ed-season">
+          <span class="ed-tpl-cap">Seasonal rules</span>
+          <label><input type="checkbox" id="seasonShipyards" ${perks.some(shipyards) ? "checked" : ""} > Shipyards</label>
+          <label><input type="checkbox" id="seasonTreasure" ${perks.some(hunts) ? "checked" : ""}> Treasure hunts (factories ready ships)</label>
+        </div>
+        ${huntOrders ? '<div class="ed-open-note">Remove treasure hunts before disabling them.</div>' : ''}
+        <div class="ed-open-note" id="shipNote" hidden>${shipyardsDisabled ? "This plan disables shipyards." : "Remove shipyards and warship orders before turning off shipyards."}</div>
         <div class="ed-tpl">
           <div class="ed-tpl-head">
             <span class="ed-tpl-cap">opening templates</span>
@@ -552,20 +571,36 @@ export function createEditor(deps) {
         ${groups.map(([t, bs]) => `
           <div class="ed-open-group">
             <div class="ed-open-gh"><span>${t}</span><span class="ed-open-ga" data-acres="${t}">0 acres</span></div>
-            ${bs.map((b) => `<label class="ed-open-row"><span class="ed-open-name">${b.replace(/_/g, " ")}</span><input type="number" min="0" inputmode="numeric" data-b="${b}" value="${cur(b)}"><span class="ed-open-desc">${BLD_FX[b] || ""}</span></label>`).join("")}
+            ${bs.map((b) => `<label class="ed-open-row"><span class="ed-open-name">${b.replace(/_/g, " ")}</span><input type="number" min="0" inputmode="numeric" data-b="${b}" value="${esc(cur(b))}"><span class="ed-open-desc">${BLD_FX[b] || ""}</span></label>`).join("")}
           </div>`).join("")}
         <div class="ed-feedback" id="opFb"></div>
         <button class="ed-add" id="edToFirst">go to hour 01 ▸</button>
       </div>`;
+    const toggle = (selector, matches, perk) => {
+      root.querySelector(selector).onchange = async (event) => {
+        const next = perks.filter((p) => !matches(p));
+        if (event.target.checked) next.push(perk);
+        root.querySelectorAll(".ed-season input").forEach((input) => input.disabled = true);
+        await deps.setRoundPerks(next);
+        if (plan() === pln && hour === 0 && !root.hidden) renderOpening();
+      };
+    };
+    toggle("#seasonShipyards", shipyards, { key: "enable_building", value: "shipyard" });
+    toggle("#seasonTreasure", hunts, { key: "treasure_hunts", value: 1 });
+    root.querySelector("#seasonTreasure").disabled = perks.some(hunts) && huntOrders;
     const sync = () => {
       const t = total(), barren = 350 - t;
+      const locked = shipyardsDisabled || (perks.some(shipyards) && (cur("shipyard") > 0 || shipOrders));
+      root.querySelector("#seasonShipyards").disabled = locked;
+      root.querySelector("#shipNote").hidden = !locked;
       const cp = root.querySelector("#chipPlaced"), cb = root.querySelector("#chipBarren"), fb = root.querySelector("#opFb");
       cp.querySelector("b").textContent = int(t); cp.classList.toggle("neg", t > 350);
       cb.querySelector("b").textContent = int(barren); cb.classList.toggle("neg", barren < 0);
       root.querySelectorAll("[data-acres]").forEach((e) => { e.textContent = int(typeAcres(e.dataset.acres)) + " acres"; });
       fb.innerHTML = t > 350
         ? `<span class="fb-bad">✕ ${int(t - 350)} over the 350-acre cap</span>`
-        : `<span class="fb-ok">✓ ${int(barren)} unplaced ${barren === 1 ? "acre" : "acres"} auto-fill as homes</span>`;
+        : t === 0 ? '<span class="fb-bad">Place at least one starting building.</span>'
+        : `<span class="fb-ok">✓ ${int(barren)} barren ${homeLand()} ${barren === 1 ? "acre" : "acres"}</span>`;
     };
     root.querySelector(".ed-x").onclick = close;
     root.querySelector("#edToFirst").onclick = () => { open(1); deps.onNav && deps.onNav(1); };
@@ -581,6 +616,11 @@ export function createEditor(deps) {
         : `<span class="ed-tpl-empty">no templates yet — place buildings below, then “save”</span>`;
       host.querySelectorAll("[data-apply]").forEach((b) => (b.onclick = () => {
         const t = listOpenings().find((x) => x.id === b.dataset.apply); if (!t) return;
+        const unavailable = Object.keys(t.opening || {}).filter((key) => !allB.includes(key));
+        if (unavailable.length) {
+          root.querySelector("#opFb").textContent = `Template requires unavailable buildings: ${unavailable.join(", ")}.`;
+          return;
+        }
         deps.recordUndo("opening");
         pln.opening = JSON.parse(JSON.stringify(t.opening || {}));
         deps.recompute(0); renderOpening();
@@ -600,7 +640,8 @@ export function createEditor(deps) {
         const others = total() - cur(b);
         if (others + val > 350) { val = Math.max(0, 350 - others); inp.value = String(val); } // keep ≤ 350
         deps.recordUndo("opening");
-        pln.opening[b] = val;
+        if (val) pln.opening[b] = val;
+        else delete pln.opening[b];
         deps.recompute(0);  // live: the whole instrument reflows off the new opening
         sync();             // update the editor's own chips in place (keeps input focus)
       };
@@ -643,7 +684,7 @@ export function createEditor(deps) {
       }).join("");
     const eventLines = evs.map((event) => {
       const label = event.type === "invasion"
-        ? `invasion · ${Object.values(event.landByType || {}).reduce((sum, n) => sum + (n | 0), 0)} acres`
+        ? `invasion · ${Object.values(event.landByType || {}).reduce((sum, n) => sum + (n | 0), 0)} acres${event.warships ? ` · ${int(event.warships)} warships` : ""}`
         : `prestige · ${(event.amount | 0) >= 0 ? "+" : ""}${event.amount | 0}`;
       return `<div class="q-line k-event"><span class="q-glyph">◆</span><span class="q-desc">${esc(label)}</span><button class="q-edit" data-eid="${esc(event.id || "")}" aria-label="edit event">edit</button><button class="q-x q-event-x" data-eid="${esc(event.id || "")}" aria-label="remove event">✕</button></div>`;
     }).join("");
@@ -766,13 +807,20 @@ export function createEditor(deps) {
       // the inverse of construct (raze → barren), one flip away instead of buried in Manage.
       const sw = dirSwitch(buildDir, [["build", "Build", ""], ["destroy", "Destroy", "danger"]]);
       if (buildDir === "build") {
-        const buildings = Object.keys(meta().buildingLand || {});
-        if (!buildings.includes(buildSel)) buildSel = buildings[0] || "home";
-        const groups = LAND_TYPES.map((t) => [t, buildings.filter((b) => buildingLand(b) === t)]).filter(([, bs]) => bs.length);
-        const picker = `<div class="bld-picker">${groups.map(([t, bs]) => `
-          <div class="bld-group"><span class="bld-gh">${t}<i class="bld-gh-n" data-bt="${t}"></i></span><div class="bld-chips">${bs.map((b) => laneChip(b, b.replace(/_/g, " "), "data-b")).join("")}</div></div>`).join("")}</div>`;
         const host = document.getElementById("edForm");
-        host.innerHTML = `${sw}${picker}<div class="ed-note" id="buildNote"></div><div class="ed-hg" id="edHg"></div>`;
+        host.innerHTML = `${sw}<div class="bld-picker"></div><div class="ed-note" id="buildNote"></div><div class="ed-hg" id="edHg"></div>`;
+        // The focused hour can change without remounting the grid (click or shift-selection).
+        let buildings = [];
+        const syncPicker = () => {
+          const available = entryRow().constructibleBuildings;
+          if (buildings.join() === available.join()) return;
+          buildings = available;
+          if (!buildings.includes(buildSel)) buildSel = buildings[0];
+          const groups = LAND_TYPES.map((t) => [t, buildings.filter((b) => buildingLand(b) === t)]).filter(([, bs]) => bs.length);
+          host.querySelector(".bld-picker").innerHTML = groups.map(([t, bs]) => `
+            <div class="bld-group"><span class="bld-gh">${t}<i class="bld-gh-n" data-bt="${t}"></i></span><div class="bld-chips">${bs.map((b) => laneChip(b, b.replace(/_/g, " "), "data-b")).join("")}</div></div>`).join("");
+          wireLaneChips(host, buildPins, (ch) => { buildSel = ch.dataset.b; }, mountSel);
+        };
         const syncChips = () => syncLaneChips(host, (x) => x.dataset.b === buildSel, buildPins);
         // Barren acres of each type remaining THIS hour (after its queued actions), beside the
         // group word — negative means the hour overspends that land, shown red not hidden.
@@ -792,7 +840,14 @@ export function createEditor(deps) {
         });
         const mountSel = (initialSel) => {
           remountWindow = () => mountSel();
+          syncPicker();
+          syncChips();
           syncBarren();
+          if (!buildings.length) {
+            host.querySelector("#buildNote").textContent = "No buildings available this hour.";
+            host.querySelector("#edHg").replaceChildren();
+            return;
+          }
           const n = document.getElementById("buildNote");
           const discounted = entryRow().discountedLand || 0;
           const discountNote = discounted > 0 ? ` · next ${int(discounted)} acres cost ${Math.round((c.constructDiscountMultiplier || 1) * 100)}%` : "";
@@ -802,8 +857,10 @@ export function createEditor(deps) {
             lanes: vis.map(laneOf), focusLane: buildSel,
             // The grid reports WHICH HOUR the cursor crossed from — recenter there, or a click on
             // another lane's hour 28 would drop the cursor back on the old focal hour and edit it.
-            onFocusLane: (key, h) => { buildSel = key; focusLaneAt(h); syncChips(); mountSel(); },
-            moveTargets: buildings.map((b) => ({ key: b, label: b.replace(/_/g, " ") })),
+            onFocusLane: (key, h) => { buildSel = key; focusLaneAt(h); mountSel(); },
+            onCursor: (h) => { focusLaneAt(h); syncPicker(); syncChips(); syncBarren(); },
+            availableAt: (key, h) => rowAt(h).constructibleBuildings.includes(key),
+            moveTargets: Object.keys(meta().buildingLand).map((b) => ({ key: b, label: b.replace(/_/g, " ") })),
             onMoveSpan: moveSpan("construct", (b, n) => ({ type: "construct", building: b, n }),
               (b, sel) => { buildSel = b; syncChips(); mountSel(sel); }),
             stateCols: buildStateCols,
@@ -811,8 +868,7 @@ export function createEditor(deps) {
             initialSel,
           }));
         };
-        wireLaneChips(host, buildPins, (ch) => { buildSel = ch.dataset.b; }, () => { syncChips(); mountSel(); });
-        syncChips(); mountSel();
+        mountSel();
       } else {
         // DESTROY — raze owned buildings to barren land (instant, free, undo-able).
         edFormEl.classList.add("mode-danger");
@@ -893,7 +949,7 @@ export function createEditor(deps) {
           // resource (ore / lumber / mana / gems — whichever this race's unit costs, if any), then
           // draftees + DP.
           const sc = [SC.plat];
-          for (const res of ["ore", "lumber", "mana", "gems"]) if ((t[res] || 0) > 0) sc.push(SC[res]);
+          for (const res of ["ore", "lumber", "mana", "gems", "boats"]) if ((t[res] || 0) > 0) sc.push(SC[res]);
           if ((t.draftees || 0) > 0) sc.push(SC.draft);
           if ((t.spies || 0) > 0) sc.push(SC.spies);
           if ((t.wizards || 0) > 0) sc.push(SC.wizards);
@@ -952,12 +1008,12 @@ export function createEditor(deps) {
           <button class="ed-daily-btn" data-claim="claim_platinum" ${r.dailyPlatinum ? "disabled" : ""}>
             <b>Claim platinum bonus</b><span>${r.dailyPlatinum ? "already claimed this day" : `+${int(r.peasants * 4)} platinum (peasants × 4) +350 tech`}</span></button>
           <button class="ed-daily-btn" data-claim="claim_land" ${r.dailyLand ? "disabled" : ""}>
-            <b>Claim land bonus</b><span>${r.dailyLand ? "already claimed this day" : "+20 plain land (instant)"}</span></button>
+            <b>Claim land bonus</b><span>${r.dailyLand ? "already claimed this day" : `+20 ${homeLand()} land (instant)`}</span></button>
         </div>
-        <div class="ed-note">daily bonuses reset at hour 1 and hour 25</div>`;
+        <div class="ed-note">daily bonuses reset every 24 hours</div>`;
       document.querySelectorAll(".ed-daily-btn").forEach((b) => (b.onclick = () => { if (!b.disabled) commit({ type: b.dataset.claim }); }));
     } else if (tab === "manage") {
-      const sub = `<div class="ed-grid1">${selField("mk", "action", [["draft_rate", "Set draft rate"], ["research", "Research tech"]].map(([k, l]) => `<option value="${k}" ${k === manageKind ? "selected" : ""}>${l}</option>`).join(""))}</div>`;
+      const sub = `<div class="ed-grid1">${selField("mk", "action", [["draft_rate", "Set draft rate"], ["hero", "Hero"], ["research", "Research tech"]].map(([k, l]) => `<option value="${k}" ${k === manageKind ? "selected" : ""}>${l}</option>`).join(""))}</div>`;
       const host = el(`<div>${sub}<div id="manageBody"></div></div>`);
       document.getElementById("edForm").innerHTML = "";
       document.getElementById("edForm").appendChild(host);
@@ -1242,8 +1298,36 @@ export function createEditor(deps) {
     const row = entryRow();
     const current = editingEventId ? (plan().events || []).find((event) => event.id === editingEventId) : null;
     if (current) eventKind = current.type === "prestige" ? "prestige" : "invasion";
-    const switcher = dirSwitch(eventKind, [["invasion", "Invasion", "event"], ["prestige", "Prestige", "event"]]);
+    const choices = [["invasion", "Invasion", "event"], ["prestige", "Prestige", "event"]];
+    if (row.treasureHunt) choices.push(["treasure_hunt", "Treasure hunt", "event"]);
+    else if (eventKind === "treasure_hunt") eventKind = "invasion";
+    const switcher = dirSwitch(eventKind, choices);
     const editBar = current ? `<div class="event-editbar"><span>editing saved event</span><button type="button" id="eventCancelEdit">cancel</button></div>` : "";
+
+    if (eventKind === "treasure_hunt") {
+      const { canSend, day, estimate, returnHour } = row.treasureHunt;
+      const departed = acts().some((a) => a.type === "treasure_hunt");
+      const finds = (items) => Object.entries(items).map(([rarity, count]) => `${int(count)} ${esc(rarity)}`).join(", ") || "none";
+      const status = returnHour ? `At sea until hour ${int(returnHour)}.`
+        : day < 4 ? `Today is day ${int(day)}. Hunts start on day 4.`
+        : !canSend ? "A hunt needs at least one whole treasure ship." : `Returns at hour ${hour + 12}.`;
+      host.innerHTML = `${switcher}
+        <div class="event-hero"><span class="event-glyph">◇</span><div><b>Treasure hunt</b><p>Send all whole treasure ships on one 12-hour expedition. Factories can ready more while the fleet is away.</p></div></div>
+        <div class="event-preview">
+          <b>${status}</b>
+          <div class="event-return">${int(estimate.ships)} ships ${departed ? "sent" : "ready"}</div>
+          ${(canSend || departed) && estimate.value != null ? `
+          <div class="event-return">Base value · ${int(estimate.value)} platinum</div>
+          <div class="event-return">Maps · ${finds(estimate.maps)} &nbsp; Relics · ${finds(estimate.relics)}</div>
+          <div class="event-return">Remaining value for resources · ${int(estimate.leftover)}</div>` : ""}
+        </div>
+        <button class="ed-add event-add" id="huntAdd" type="button" ${canSend ? "" : "disabled"}>send treasure hunt</button>
+        <div class="ed-note event-scope">${estimate.value == null ? "Open the desktop app to preview the haul. " : ""}The estimate excludes random upgrades. The simulation credits no random loot.</div>`;
+      wireEventSwitch();
+      const add = host.querySelector("#huntAdd");
+      add.onclick = () => { add.disabled = true; commit({ type: "treasure_hunt" }); };
+      return;
+    }
 
     if (eventKind === "prestige") {
       const amount = current && current.type === "prestige" ? (current.amount | 0) : 0;
@@ -1297,16 +1381,19 @@ export function createEditor(deps) {
       const live = Array.isArray(row.unitNeedsBoat) ? row.unitNeedsBoat[idx] : undefined;
       return typeof live === "boolean" ? live : unit.needBoat !== false;
     };
+    const showWarships = row.constructibleBuildings.includes("shipyard") || row.warships > 0 || inv?.warships;
+    const readyWarships = Math.floor(Math.round((row.warships || 0) * 1e10) / 1e10) + (inv?.warships || 0);
     const activeSpells = (row.spells || []).map((spell) => (meta().spells || []).find((item) => item.key === spell.key)?.name || spell.key.replace(/_/g, " "));
 
     host.innerHTML = `${switcher}${editBar}
-      <div class="event-hero"><span class="event-glyph">◆</span><div><b>Simulate invasion</b><p>Same-hour spells and techs feed the casualty calculation. Heroes and wonders are intentionally outside OVERTURE.</p></div></div>
+      <div class="event-hero"><span class="event-glyph">◆</span><div><b>Simulate invasion</b><p>The preview uses the army, spells and techs available at this hour.</p></div></div>
       <div class="event-section">
-        <div class="event-section-head"><span>1 · target & army</span><span>${int(row.boats || 0)} boats · ${int(boatCapacity)} capacity</span></div>
+        <div class="event-section-head"><span>1 · target & army</span><span>${int(Math.floor(row.boats || 0))} boats · ${int(boatCapacity)} capacity</span></div>
         <div class="ed-grid2">
           ${numField("evTargetLand", "target land", targetLand, "--c-land")}
           ${numField("evTargetDp", "target DP", targetDp, "--c-dp")}
         </div>
+        ${showWarships ? `<div class="ed-grid1">${numField("evWarships", `warships · ${int(readyWarships)} ready`, inv?.warships || 0, "--c-land")}</div>` : ""}
         <div class="event-units">${units.map((unit, idx) => `<label class="event-unit">
           <span><b>${esc(unit.name)}</b><small>${unit.offense || 0}o/${unit.defense || 0}d · ${unit.returnHours || 12}h return${needsBoat(unit, idx) ? "" : " · no boat"}</small></span>
           <input class="ev-sent" id="evSent${idx + 1}" type="number" min="0" inputmode="numeric" value="${sent[idx] | 0}" aria-label="${esc(unit.name)} sent">
@@ -1331,7 +1418,7 @@ export function createEditor(deps) {
 
       <div class="event-preview" id="eventPreview"><span class="event-muted">Enter an army to calculate the hit.</span></div>
       <button class="ed-add event-add" id="eventAdd" disabled>${inv ? "save invasion event" : "add invasion event"}</button>
-      <div class="ed-note event-scope">Active now: ${activeSpells.length ? activeSpells.map(esc).join(" · ") : "no spells"} · researched tech modifiers apply automatically · no heroes or wonders.</div>`;
+      <div class="ed-note event-scope">Active now: ${activeSpells.length ? activeSpells.map(esc).join(" · ") : "no spells"} · researched tech modifiers apply automatically.</div>`;
 
     wireEventSwitch(); wireEventCancel();
     const balanceButton = host.querySelector("#eventBalance"), formulaButton = host.querySelector("#eventFormula");
@@ -1407,6 +1494,7 @@ export function createEditor(deps) {
         type: "invasion", id: (inv && inv.id) || newEventId(), hour,
         targetLand: Math.max(0, Math.trunc(+(host.querySelector("#evTargetLand").value) || 0)),
         targetDp: Math.max(0, +(host.querySelector("#evTargetDp").value) || 0),
+        warships: Math.max(0, Math.trunc(+host.querySelector("#evWarships")?.value || 0)),
         sent: [1, 2, 3, 4].map((slot) => Math.max(0, Math.trunc(+(host.querySelector(`#evSent${slot}`).value) || 0))),
         landByType: Object.fromEntries(LAND_TYPES.map((land) => [land, Math.max(0, Math.trunc(+(host.querySelector(`[data-land="${land}"]`).value) || 0))])),
         prestige: Math.max(0, Math.trunc(+(host.querySelector("#evInvPrestige").value) || 0)),
@@ -1443,7 +1531,7 @@ export function createEditor(deps) {
         const effects = (out.appliedEffects || []).map((key) => (meta().spells || []).find((spell) => spell.key === key)?.name || key.replace(/_/g, " "));
         preview.innerHTML = `<div class="event-ok-head"><span>✓ successful simulation</span><b>${int(out.op)} OP &gt; ${int(out.targetDp)} DP</b></div>
           <div class="event-metrics"><span><b>${int(casualtyTotal)}</b> casualties</span><span><b>${popText}</b></span><span><b>${landArrival}</b></span></div>
-          <div class="event-return">${convertedTotal > 0 ? `${int(convertedTotal)} converted · ` : ""}${returns || "no troop survivors"}${out.prestigeReturnHour ? ` · ${int(out.prestige)} prestige H${out.prestigeReturnHour}` : ""}${effects.length ? ` · applies ${effects.map(esc).join(", ")}` : ""}</div>`;
+          <div class="event-return">${out.warshipsSent ? `${int(out.warshipsSent)} warships · ` : ""}${convertedTotal > 0 ? `${int(convertedTotal)} converted · ` : ""}${returns || "no troop survivors"}${out.prestigeReturnHour ? ` · ${int(out.prestige)} prestige H${out.prestigeReturnHour}` : ""}${effects.length ? ` · applies ${effects.map(esc).join(", ")}` : ""}</div>`;
         lastDraft = draft; add.disabled = false; add.onclick = () => lastDraft && commitEvent(lastDraft);
       } catch (error) {
         if (mine !== previewSerial) return;
@@ -1482,6 +1570,8 @@ export function createEditor(deps) {
     if (manageKind === "draft_rate") {
       body.innerHTML = `<div class="ed-grid1">${numField("p1", "draft rate %", r.draftRate || 90)}</div><div class="ed-note">draftees grow 1%/hr of peasants while military %% &lt; draft rate</div><div class="ed-feedback" id="edFb"></div><button class="ed-add" id="edAdd">set draft rate</button>`;
       wireManageAdd(() => ({ type: "draft_rate", rate: Math.max(0, Math.min(100, vn("p1"))) }));
+    } else if (manageKind === "hero") {
+      renderHero(body, meta().heroes, r.heroOptions, commit);
     } else if (manageKind === "research") {
       const techs = (meta().techs || []).filter((t) => !(r.techs || []).includes(t.key));
       body.innerHTML = techs.length
@@ -1530,6 +1620,7 @@ export function actLabel(a, meta) {
   }
   if (a.type === "claim_platinum") return "claim platinum bonus";
   if (a.type === "claim_land") return "claim land bonus";
+  if (a.type === "treasure_hunt") return "treasure hunt";
   return a.type;
 }
 
@@ -1600,12 +1691,17 @@ export function scanFeasibility(trace) {
   }
   return bad;
 }
-// A queued self-spell that can't actually cast — its mana cost (which scales with land) exceeds the
-// mana available when it fires. The engine silently SKIPS such a cast (no negative balance), so the
-// overspend scan misses it; this catches it. Replays the hour's spells against the ENTERING mana
-// (row.enter.mana — exactly what the engine gates on), so e.g. a later land bonus that raises the
-// cost above the mana on hand is flagged instead of silently no-op-ing the cast.
+// Desktop traces include the actual charge, even for spells at the OOP boundary.
 function spellShortfall(r) {
+  if (r.spellCasts) {
+    const failed = r.spellCasts.find((cast) => !cast.charged);
+    if (!failed) return null;
+    const name = failed.spell.replace(/_/g, " ");
+    return failed.mana < failed.cost
+      ? `${name} won't cast — needs ${int(failed.cost)} mana, have ${int(failed.mana)}`
+      : `${name} didn't cast. Check active spells, wizard strength and spell availability.`;
+  }
+  // Browser preview and older traces carry only the entering balance.
   const acts = r.actions || [];
   if (!acts.some((a) => a.type === "spell")) return null;
   const costs = (r.costs && r.costs.spell) || {};
@@ -1660,7 +1756,7 @@ export function syncAutoInvest(plan) {
 }
 // First spendable resource / barren land type the row drives negative, as a short label.
 function rowOverspend(r) {
-  for (const [name, v] of [["platinum", r.platinum], ["lumber", r.lumber], ["ore", r.ore], ["draftees", r.draftees]]) {
+  for (const [name, v] of [["platinum", r.platinum], ["lumber", r.lumber], ["ore", r.ore], ["boats", r.boats], ["draftees", r.draftees]]) {
     if ((v ?? 0) < 0) return `overspent ${name} by ${int(-v)}`;
   }
   const free = r.freeLandByType || {};

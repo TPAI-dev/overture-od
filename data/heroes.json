@@ -1,0 +1,336 @@
+{
+  "_source": "Pinned OpenDominion source in ruleset.json. HeroHelper, HeroCalculator, HeroActionService, Hero::save, app/data/heroes.yml and BountyService.",
+  "classes": {
+    "vanguard": {
+      "name": "Vanguard",
+      "classType": "basic",
+      "enabled": true,
+      "xp": {
+        "invasion": 2,
+        "exploration": 1.6
+      }
+    },
+    "shadow": {
+      "name": "Shadow",
+      "classType": "basic",
+      "enabled": true,
+      "xp": {
+        "invasion": 1,
+        "exploration": 0.8,
+        "spy": 1,
+        "magic": 2
+      },
+      "opsXpCap": 120
+    },
+    "champion": {
+      "name": "Champion",
+      "classType": "basic",
+      "enabled": true,
+      "xp": {
+        "invasion": 1,
+        "exploration": 0.8,
+        "spy": 0.5,
+        "magic": 1
+      },
+      "opsXpCap": 30,
+      "dailyBattleXp": 70,
+      "tournamentWinXp": 500
+    },
+    "scion": {
+      "name": "Scion",
+      "classType": "advanced",
+      "enabled": true,
+      "xp": {
+        "exploration": 1.6,
+        "spy": 1,
+        "magic": 2
+      },
+      "opsXpCap": 120,
+      "requirementStat": "stat_total_land_conquered",
+      "requirementValue": 500
+    }
+  },
+  "skills": {
+    "alchemist": {
+      "name": "Alchemist",
+      "perkType": "platinum_production",
+      "coefficient": 0.3,
+      "enabled": true
+    },
+    "architect": {
+      "name": "Architect",
+      "perkType": "construction_cost",
+      "coefficient": -1.25,
+      "enabled": true
+    },
+    "blacksmith": {
+      "name": "Blacksmith",
+      "perkType": "military_cost",
+      "coefficient": -0.2,
+      "enabled": true
+    },
+    "engineer": {
+      "name": "Engineer",
+      "perkType": "invest_bonus",
+      "coefficient": 0.5,
+      "enabled": true
+    },
+    "farmer": {
+      "name": "Farmer",
+      "perkType": "food_production",
+      "coefficient": 1.5,
+      "enabled": true
+    },
+    "healer": {
+      "name": "Healer",
+      "perkType": "casualties",
+      "coefficient": -1.0,
+      "enabled": true
+    },
+    "infiltrator": {
+      "name": "Infiltrator",
+      "perkType": "spy_power",
+      "coefficient": 2.5,
+      "enabled": true
+    },
+    "sorcerer": {
+      "name": "Sorcerer",
+      "perkType": "wizard_power",
+      "coefficient": 2.5,
+      "enabled": true
+    },
+    "steward": {
+      "name": "Steward",
+      "perkType": "max_population",
+      "coefficient": 0.15,
+      "enabled": false
+    },
+    "cartographer": {
+      "name": "Cartographer",
+      "perkType": "explore_cost",
+      "coefficient": -0.25,
+      "enabled": false
+    },
+    "privateer": {
+      "name": "Privateer",
+      "perkType": "prestige_gains_vs_pirate",
+      "coefficient": 1,
+      "enabled": true
+    }
+  },
+  "upgrades": {
+    "pursuit_of_knowledge": {
+      "name": "Pursuit of Knowledge",
+      "level": 0,
+      "type": "directive",
+      "classes": [
+        "scholar"
+      ],
+      "perks": {
+        "tech_production": 25,
+        "invest_bonus": -20
+      }
+    },
+    "lead_from_the_front": {
+      "name": "Lead from the Front",
+      "level": 1,
+      "type": "doctrine",
+      "perks": {
+        "xp_from_land_gain_bonus": 100,
+        "xp_from_ops_penalty": 100
+      },
+      "active": false
+    },
+    "lead_from_the_shadows": {
+      "name": "Lead from the Shadows",
+      "level": 1,
+      "type": "doctrine",
+      "perks": {
+        "xp_from_ops_bonus": 100
+      },
+      "active": false
+    },
+    "scribes_journal": {
+      "name": "Scribe's Journal",
+      "level": 2,
+      "type": "item",
+      "perks": {
+        "tech_production_invasion": 10
+      }
+    },
+    "enchantment": {
+      "name": "Enchantment Spellbook",
+      "level": 2,
+      "type": "magic",
+      "perks": {
+        "self_spell_strength_cost": -1
+      }
+    },
+    "illusion": {
+      "name": "Illusion Spellbook",
+      "level": 2,
+      "type": "magic",
+      "perks": {
+        "espionage_fails_hide_identity": 1
+      }
+    },
+    "kings_banner": {
+      "name": "King's Banner",
+      "level": 2,
+      "type": "item",
+      "perks": {
+        "invasion_morale": -2
+      }
+    },
+    "spyglass": {
+      "name": "Spyglass",
+      "level": 2,
+      "type": "item",
+      "perks": {
+        "land_spy_strength_cost": 1
+      }
+    },
+    "divination": {
+      "name": "Divination Spellbook",
+      "level": 4,
+      "type": "magic",
+      "perks": {
+        "info_spell_cost": -10
+      }
+    },
+    "hammer_of_retribution": {
+      "name": "Hammer of Retribution",
+      "level": 4,
+      "type": "item",
+      "perks": {
+        "retal_prestige": 5
+      }
+    },
+    "orb_of_detection": {
+      "name": "Orb of Detection",
+      "level": 4,
+      "type": "item",
+      "perks": {
+        "enemy_spy_losses": 20
+      }
+    },
+    "transmutation": {
+      "name": "Transmutation Spellbook",
+      "level": 4,
+      "type": "magic",
+      "perks": {
+        "exchange_mana": 1
+      }
+    },
+    "abjuration": {
+      "name": "Abjuration Spellbook",
+      "level": 6,
+      "type": "magic",
+      "perks": {
+        "enemy_lightning_bolt_damage": -10
+      }
+    },
+    "evocation": {
+      "name": "Evocation Spellbook",
+      "level": 6,
+      "type": "magic",
+      "perks": {
+        "fireball_damage": 10
+      }
+    },
+    "blade_of_sundering": {
+      "name": "Blade of Sundering",
+      "level": 6,
+      "type": "item",
+      "perks": {
+        "wonder_attack_damage": 20
+      }
+    },
+    "staff_of_stormcaller": {
+      "name": "Staff of the Stormcaller",
+      "level": 6,
+      "type": "item",
+      "perks": {
+        "cyclone_damage": 20
+      }
+    },
+    "anti_magic_sigils": {
+      "name": "Anti-Magic Sigils",
+      "level": 6,
+      "type": "item",
+      "perks": {
+        "enemy_spell_duration": -2
+      }
+    },
+    "disarmament": {
+      "name": "Disarmament",
+      "level": 0,
+      "type": "directive",
+      "classes": [
+        "scion"
+      ],
+      "perks": {
+        "cannot_invade": 1,
+        "raze_mod_building_discount": 1
+      }
+    },
+    "martyrdom": {
+      "name": "Martyrdom",
+      "level": 0,
+      "type": "effect",
+      "classes": [
+        "scion"
+      ],
+      "perks": {
+        "martyrdom": 15
+      },
+      "active": false
+    },
+    "revised_strategy": {
+      "name": "Revised Strategy",
+      "level": 0,
+      "type": "immediate",
+      "classes": [
+        "scion"
+      ],
+      "perks": {
+        "tech_refund": 50
+      }
+    },
+    "letters_of_marque": {
+      "name": "Letters of Marque",
+      "level": 4,
+      "type": "doctrine",
+      "perks": {
+        "sabotage_boats_black_op": 1
+      }
+    }
+  },
+  "experienceLevels": [
+    0,
+    300,
+    500,
+    800,
+    1200,
+    1700,
+    2300,
+    3000,
+    3800,
+    4700,
+    5700,
+    6800,
+    8000
+  ],
+  "constants": {
+    "bonusPerShrine": 40.0,
+    "bonusPerShrineMax": 200.0,
+    "bountyDailyLimit": 8,
+    "bountyRewardRp": 10,
+    "bountyRewardXp": 10,
+    "renownPerLevel": 1000,
+    "renownPerRank": 1000,
+    "maxSkillRank": 10,
+    "classChangeRenownLoss": 0.25,
+    "defaultOpsXpCap": 60
+  }
+}

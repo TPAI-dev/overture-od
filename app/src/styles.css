@@ -359,6 +359,10 @@ select.field-input { text-transform: capitalize; cursor: pointer; }
 .ed-field input:focus-visible, .ed-field select:focus-visible { border-color: var(--c-land); box-shadow: 0 0 0 2px rgba(207,138,99,.22); }
 .ed-grid1 { display: grid; grid-template-columns: 1fr; gap: 10px; }
 .ed-grid2 { display: grid; grid-template-columns: 1.4fr 1fr; gap: 10px; }
+#manageBody .ed-grid2 { margin-top: 12px; align-items: end; }
+#manageBody .ed-grid2 .ed-field { min-width: 0; }
+#manageBody .ed-grid2 .ed-add { margin: 0; }
+#manageBody .ed-note, #manageBody .ed-field > span { color: var(--text-dim); }
 .ed-grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; }
 .ed-note { font-size: 11px; color: var(--text-faint); line-height: 1.5; margin-top: 10px; }
 .ed-landbar { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; }
@@ -452,8 +456,10 @@ select.field-input { text-transform: capitalize; cursor: pointer; }
 .event-hero { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 12px; }
 .event-glyph { display: grid; place-items: center; flex: 0 0 30px; height: 30px; color: var(--amber); border: 1px solid var(--amber-d); background: rgba(227,169,63,.06); border-radius: 4px; }
 .event-hero b { color: var(--text); font-size: 14px; }
-.event-hero p { margin: 3px 0 0; color: var(--text-faint); font-size: 11px; line-height: 1.45; }
+.event-hero p { margin: 3px 0 0; color: var(--text-dim); font-size: 11px; line-height: 1.45; }
 .event-section { margin-top: 10px; padding: 11px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); }
+.event-section .ed-grid2 + .ed-grid1 { margin-top: 10px; }
+.event-section .ed-field > span { color: var(--text-dim); }
 .event-section-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 9px; color: var(--amber); font-size: 9px; letter-spacing: .15em; text-transform: uppercase; }
 .event-section-head > span:last-child { color: var(--text-faint); font-family: var(--font-mono); letter-spacing: 0; text-transform: none; }
 .event-units { display: grid; gap: 5px; margin-top: 9px; }
@@ -505,7 +511,10 @@ select.field-input { text-transform: capitalize; cursor: pointer; }
 .ed-open-name { font-size: 13px; color: var(--text); text-transform: capitalize; }
 .ed-open-row input { background: var(--panel-3); border: 1px solid var(--line-strong); border-left: 2px solid var(--c-land); border-radius: 3px; color: var(--text); padding: 7px 9px; font-family: var(--font-mono); font-size: 13px; outline: none; text-align: right; }
 .ed-open-row input:focus-visible { border-color: var(--c-land); box-shadow: 0 0 0 2px rgba(207,138,99,.22); }
-.ed-open-desc { font-size: 11px; color: var(--text-faint); }
+.ed-open-desc { font-size: 11px; color: var(--text-dim); }
+.ed-season { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 18px; margin-bottom: 14px; }
+.ed-season label { display: inline-flex; align-items: center; gap: 5px; color: var(--text); font-size: 12px; cursor: pointer; }
+.ed-season input { margin: 0; accent-color: var(--amber); }
 /* the hour-0 ledger row is the opening build — label it as the way in */
 .ledger tbody tr.is-opening td.k-hour { color: var(--c-land); }
 .ledger tbody tr.is-opening td.k-hour .k-hour-n::after { content: " opening"; font-size: 8px; letter-spacing: .1em; text-transform: uppercase; color: var(--text-faint); }

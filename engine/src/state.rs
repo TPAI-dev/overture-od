@@ -35,6 +35,12 @@ pub struct DominionState {
     pub resource_gems: i64,
     pub resource_tech: i64,
     pub resource_boats: f64,
+    #[serde(default)]
+    pub resource_warships: f64,
+    #[serde(default, alias = "resource_ships")]
+    pub resource_treasure_ships: f64,
+    #[serde(default)]
+    pub in_royal_or_elite_guard: bool,
 
     // --- population & military ---
     pub peasants: i64,
@@ -57,7 +63,7 @@ pub struct DominionState {
     pub land_hill: i64,
     pub land_water: i64,
 
-    // --- buildings (19 types) ---
+    // --- buildings ---
     pub building_home: i64,
     pub building_alchemy: i64,
     pub building_farm: i64,
@@ -77,6 +83,8 @@ pub struct DominionState {
     pub building_shrine: i64,
     pub building_barracks: i64,
     pub building_dock: i64,
+    #[serde(default)]
+    pub building_shipyard: i64,
 
     // --- improvements (invested points) ---
     pub improvement_science: i64,
@@ -90,7 +98,17 @@ pub struct DominionState {
     pub morale: i64,
     pub prestige: i64,
     pub draft_rate: i64,
-    pub wizard_strength: i64,
+    /// Wizard mastery (0..1000 for spell-cost/recovery benefits). Stored as an
+    /// integer in the live dominions table; defaults to zero for old snapshots.
+    #[serde(default)]
+    pub wizard_mastery: i64,
+    /// Current wizard strength percentage. The live column is DECIMAL(6,3):
+    /// mastery and anti-snare resilience recovery must retain fractional gains.
+    pub wizard_strength: f64,
+    /// Anti-snare recovery pool. While wizard strength is below 30, each 100
+    /// resilience adds +1 recovery/hour; the pool decays by 20 each tick.
+    #[serde(default)]
+    pub resilience: i64,
     // Fractional accumulator for racial hourly unit production (Dark Elf
     // Spellwright's Calling: wizard guilds produce 0.05 Adepts/hr). Mirrors the
     // PHP `dominions.racial_value` column — carries the sub-unit remainder across
@@ -123,6 +141,30 @@ pub struct DominionState {
     #[serde(default)]
     pub discounted_land: i64,
 
+    // --- hero (heroes table; all serde(default) so pre-hero states
+    // and golden vectors deserialize unchanged; "" = no hero created) ---
+    #[serde(default)]
+    pub hero_class: String,
+    #[serde(default)]
+    pub hero_experience: f64,
+    /// Total renown, including points spent on skill ranks.
+    #[serde(default)]
+    pub hero_renown: i64,
+    #[serde(default)]
+    pub hero_skills: std::collections::BTreeMap<String, i64>,
+    #[serde(default)]
+    pub hero_upgrades: Vec<String>,
+    #[serde(default)]
+    pub hero_class_changed: bool,
+    #[serde(default)]
+    pub hero_last_battle_reward_day: Option<i64>,
+    #[serde(default)]
+    pub daily_xp: f64,
+    #[serde(default)]
+    pub daily_rewards_day: i64,
+    #[serde(default)]
+    pub bounties_collected: i64,
+
     // --- queues & active spells ---
     pub queue: Vec<QueueEntry>,
     pub spells: Vec<ActiveSpell>,
@@ -151,6 +193,7 @@ impl DominionState {
             + self.building_shrine
             + self.building_barracks
             + self.building_dock
+            + self.building_shipyard
     }
 
     /// Total land across all types.

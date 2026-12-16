@@ -31,6 +31,7 @@
         "3": 0,
         "4": 0
     },
+    "warships": 0,
     "discounted_land": null,
     "prestige_range_sweep": null,
     "computed": {
@@ -43,6 +44,10 @@
         "land_lost_by_type": {
             "plain": 51
         },
+        "land_gained_by_type": {
+            "plain": 102
+        },
+        "boats_captured": 0,
         "success": true,
         "prestige_gain": 67,
         "prestige_loss": -13,

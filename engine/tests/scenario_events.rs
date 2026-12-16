@@ -143,6 +143,7 @@ fn casualty_calculation_uses_active_spells_and_researched_techs() {
 fn invalid_manual_casualties_cannot_mint_or_overkill_troops() {
     let mut state = invasion_state();
     let event = scenario_event::ScenarioEvent::Invasion {
+        warships: 0,
         id: "bad".to_string(),
         hour: 49,
         target_land: 800,
@@ -222,6 +223,7 @@ fn invasion_enforces_live_morale_and_home_force_rules_without_mutating_state() {
     let mut low_morale = invasion_state();
     low_morale.morale = 79;
     let event = scenario_event::ScenarioEvent::Invasion {
+        warships: 0,
         id: "illegal-hit".to_string(),
         hour: 49,
         target_land: 800,
@@ -243,6 +245,7 @@ fn invasion_enforces_live_morale_and_home_force_rules_without_mutating_state() {
     exposed_home.land_plain = 350;
     exposed_home.military_draftees = 0;
     let exposed_event = scenario_event::ScenarioEvent::Invasion {
+        warships: 0,
         id: "exposed-home".to_string(),
         hour: 49,
         target_land: 300,
@@ -265,6 +268,7 @@ fn invasion_enforces_live_morale_and_home_force_rules_without_mutating_state() {
     excess_offense.military_unit1 = 1_000;
     excess_offense.resource_boats = 100.0;
     let ceiling_event = scenario_event::ScenarioEvent::Invasion {
+        warships: 0,
         id: "excess-offense".to_string(),
         hour: 49,
         target_land: 800,
@@ -313,4 +317,67 @@ fn overture_adapter_extends_only_for_the_event_return_window() {
         12,
         "an invasion replay includes the +12 land-arrival row"
     );
+}
+
+#[test]
+fn warships_change_the_break_then_retire_with_cargo() {
+    let mut s = invasion_state();
+    s.resource_warships = 100.75;
+    s.spells.push(ActiveSpell {
+        key: "low_tide".into(),
+        duration: 5,
+    });
+    let event = |warships: i64| {
+        serde_json::from_value(serde_json::json!({
+            "type":"invasion", "id":"fleet", "hour":49, "targetLand":420, "targetDp":1000,
+            "sent":[300,0,0,0], "warships":warships, "landByType":{"water":11}
+        }))
+        .unwrap()
+    };
+    let before = s.clone();
+    for ships in [0, -1, 101] {
+        assert!(scenario_event::apply_event(&mut s, &event(ships)).is_err());
+        assert_eq!(s, before);
+    }
+    let out = scenario_event::apply_event(&mut s, &event(100)).unwrap();
+    assert_eq!(out.land_by_type["plain"], 9);
+    assert_eq!(out.land_by_type["water"], 2);
+    assert_eq!(s.resource_warships, 0.75);
+    for _ in 0..11 {
+        s = tick::tick(&s);
+    }
+    assert_eq!(s.resource_gems, 0);
+    s = tick::tick(&s);
+    assert_eq!(
+        (s.resource_gems, s.resource_ore, s.resource_lumber),
+        (6000, 3000, 2475)
+    );
+    assert_eq!(s.resource_warships, 0.75);
+    assert!(s.queue.is_empty());
+}
+
+#[test]
+fn round_toggles_override_opening_and_later_construction() {
+    use engine::plan;
+    let mut sc: plan::Scenario = serde_json::from_value(serde_json::json!({
+        "race":"merfolk","protectionType":"advanced",
+        "openingBuild":{"shipyard":20,"shrine":15,"farm":50},
+        "roundPerks":[{"key":"enable_building","value":"shipyard","untilDay":1}],
+        "ticks":[]
+    }))
+    .unwrap();
+    let mut s = plan::run_with_events(&sc, &[]).unwrap().pop().unwrap();
+    assert_eq!(calc::barren_by_type(&s, "water"), 265);
+    s.round_day = 2;
+    assert!(!plan::can_construct(&s, "shipyard"));
+    sc.round_perks.as_mut().unwrap().push(
+        serde_json::from_value(serde_json::json!({"key":"disable_building","value":"shipyard"}))
+            .unwrap(),
+    );
+    assert!(plan::run_with_events(&sc, &[]).is_err());
+    sc.opening_build.remove("shipyard");
+    sc.ticks.push(vec![
+        serde_json::json!({"type":"construct","data":{"building_shipyard":3}}),
+    ]);
+    assert!(plan::run_with_events(&sc, &[]).is_err());
 }

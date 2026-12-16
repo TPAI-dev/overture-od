@@ -18,6 +18,7 @@ fn build(block: &Value) -> DominionState {
             .and_then(Value::as_i64)
             .unwrap_or(0)
     };
+    s.resource_boats = block["boats"].as_f64().unwrap_or_default();
     s.land_plain = n(block, "land", "plain");
     s.land_mountain = n(block, "land", "mountain");
     s.land_swamp = n(block, "land", "swamp");
@@ -105,7 +106,21 @@ fn check(file: &str) {
 
     let g_op = c["op"].as_f64().unwrap();
     // combat OP (unitsSent = all) — includes the landRatio-dependent staggered perk.
-    let e_op = combat::offensive_power_combat(&attacker, &target);
+    let ships = v["warships"].as_i64().unwrap_or(0);
+    let e_op = combat::offensive_power_with_warships(&attacker, &target, ships);
+    if let Some(by_type) = c.get("land_gained_by_type").and_then(Value::as_object) {
+        let result = combat::invasion_land_breakdown(&attacker, &target, false);
+        for (idx, key) in combat::LAND_TYPE_KEYS.iter().enumerate() {
+            assert_eq!(
+                result.attacker_gains[idx],
+                by_type
+                    .get(*key)
+                    .and_then(Value::as_i64)
+                    .unwrap_or_default(),
+                "{file}: incoming {key}"
+            );
+        }
+    }
     assert!(
         (e_op - g_op).abs() < 0.5,
         "{file}: op engine={e_op} golden={g_op}"
@@ -130,7 +145,7 @@ fn check(file: &str) {
         "{file}: land_lost"
     );
     assert_eq!(
-        combat::invasion_successful(&attacker, &target),
+        e_op > e_dp,
         c["success"].as_bool().unwrap(),
         "{file}: success"
     );
@@ -164,16 +179,10 @@ fn check(file: &str) {
         v["unitsSent"]["4"].as_i64().unwrap_or(0),
     ];
     if let Some(aul) = c.get("attacker_units_lost") {
-        let e = combat::offensive_casualties(&attacker, &target, units);
-        // the supplied-OP/DP variant the intel layer calls must match the wrapper exactly
-        // (fed the wrapper's own op/dp), across every golden vector.
-        let op = combat::offensive_power_combat(&attacker, &target);
-        let dp = combat::defensive_power_with_temples(&target, &attacker);
-        assert_eq!(
-            combat::offensive_casualties_given(&attacker, &target, units, op, dp),
-            e,
-            "{file}: offensive_casualties_given != offensive_casualties"
-        );
+        let e = combat::offensive_casualties_given(&attacker, &target, units, e_op, e_dp);
+        if ships == 0 {
+            assert_eq!(combat::offensive_casualties(&attacker, &target, units), e);
+        }
         for slot in 1..=4 {
             let g = aul
                 .get(slot.to_string())
@@ -188,14 +197,13 @@ fn check(file: &str) {
         }
     }
     if let Some(dul) = c.get("defender_units_lost") {
-        let (draftees, e) = combat::defensive_casualties(&attacker, &target);
-        let op = combat::offensive_power_combat(&attacker, &target);
-        let dp = combat::defensive_power_with_temples(&target, &attacker);
-        assert_eq!(
-            combat::defensive_casualties_given(&attacker, &target, op, dp),
-            (draftees, e),
-            "{file}: defensive_casualties_given != defensive_casualties"
-        );
+        let (draftees, e) = combat::defensive_casualties_given(&attacker, &target, e_op, e_dp);
+        if ships == 0 {
+            assert_eq!(
+                combat::defensive_casualties(&attacker, &target),
+                (draftees, e)
+            );
+        }
         let gd = dul.get("draftees").and_then(Value::as_i64).unwrap_or(0);
         assert_eq!(
             draftees, gd,
@@ -215,7 +223,21 @@ fn check(file: &str) {
         }
     }
     if let Some(cu) = c.get("converted_units") {
-        let e = combat::conversions(&attacker, &target, units);
+        // PHP combines converted defenders with upgrades from both survivors and casualties.
+        let mut e = combat::conversions_given(&attacker, &target, units, e_op, e_dp);
+        if c["success"].as_bool().unwrap_or(false) {
+            let lost = combat::offensive_casualties_given(&attacker, &target, units, e_op, e_dp);
+            let mut surviving = [0i64; 4];
+            for i in 0..4 {
+                surviving[i] = (units[i] - lost[i]).max(0);
+            }
+            let range_pct = combat::dominion_range(al, tl);
+            let up = combat::conversion_upgrades(&attacker, surviving, range_pct);
+            let raised = combat::casualty_upgrades(&attacker, lost, range_pct);
+            for i in 0..4 {
+                e[i] += up[i] + raised[i];
+            }
+        }
         for slot in 1..=4 {
             let g = cu
                 .get(slot.to_string())
@@ -228,6 +250,30 @@ fn check(file: &str) {
                 e[slot - 1]
             );
         }
+    }
+    // Return timing (InvasionService): per-slot faster_return, slowest sent, land flat 12h.
+    if let Some(rh) = c.get("return_hours") {
+        for slot in 1..=4 {
+            let g = rh
+                .get(slot.to_string())
+                .and_then(Value::as_i64)
+                .unwrap_or(12);
+            assert_eq!(
+                combat::unit_return_hours(&attacker, slot),
+                g,
+                "{file}: return_hours u{slot}"
+            );
+        }
+        assert_eq!(
+            combat::slowest_unit_return_hours(&attacker, units),
+            c["slowest_return_hours"].as_i64().unwrap(),
+            "{file}: slowest_return_hours"
+        );
+        assert_eq!(
+            combat::resource_return_hours(),
+            c["resource_return_hours"].as_i64().unwrap(),
+            "{file}: resource_return_hours"
+        );
     }
 }
 
@@ -310,4 +356,29 @@ fn combat_spirit_noconvert() {
 #[test]
 fn combat_icekin_wizard() {
     check("combat_icekin_wizard.json"); // offense_raw_wizard_ratio: +min(wizards/land, max) OP
+}
+
+#[test]
+fn combat_juggernaut() {
+    check("combat_juggernaut.json");
+}
+
+#[test]
+fn combat_low_tide() {
+    check("combat_low_tide.json");
+}
+
+#[test]
+fn combat_undead_below_range() {
+    check("combat_undead_below_range.json");
+}
+
+#[test]
+fn combat_undead_upgrades() {
+    check("combat_undead_upgrades.json");
+}
+
+#[test]
+fn combat_pirate() {
+    check("combat_pirate.json");
 }

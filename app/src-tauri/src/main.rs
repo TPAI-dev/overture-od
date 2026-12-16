@@ -1260,11 +1260,39 @@ mod round_perk_tests {
     }
 
     #[test]
+    fn pirate_picker_replays_water_housing_and_captain_training() {
+        assert!(races().iter().any(|race| race == "pirate"));
+        let pirate = meta("pirate".into(), None);
+        assert_eq!(pirate["homeLand"], "water");
+        assert_eq!(pirate["units"][3]["name"], "Captain");
+        assert_eq!(pirate["units"][3]["needBoat"], false);
+
+        // The pirate_housing oracle opening leaves 122 of 172 water acres barren.
+        let plan = json!({
+            "race": "pirate",
+            "opening": {"dock": 40, "farm": 28, "alchemy": 150, "shrine": 10},
+            "hours": [[], [{"type": "train", "slot": 4, "n": 2}], [], []]
+        });
+        let rows = simulate(plan).unwrap()["rows"].clone();
+        let opening = &rows[0];
+        let picker = opening["constructibleBuildings"].as_array().unwrap();
+        assert!(picker.contains(&json!("shipyard")));
+        assert!(!picker.contains(&json!("home")));
+        assert!(!picker.contains(&json!("barracks")));
+        assert_eq!(opening["freeLandByType"]["water"], 122);
+        assert_eq!(opening["peasants"], 6957);
+        assert_eq!(opening["boatsPerHr"], 4.0);
+        assert_eq!(opening["boatsProtected"], 46);
+        assert_eq!(opening["costs"]["train"]["4"]["boats"], 1);
+        assert_eq!(rows[2]["boats"], 2.0);
+        assert_eq!(rows[3]["boats"], 6.0);
+    }
+
+    #[test]
     fn seasonal_buildings_share_terrain_and_production_with_replay() {
         let defaults = meta("merfolk".into(), None);
         assert_eq!(defaults["buildingLand"]["shrine"], "water");
         assert_eq!(defaults["buildingLand"]["shipyard"], "water");
-        assert!(!races().iter().any(|race| race == "pirate"));
         let mut plan = json!({
             "race": "merfolk",
             "opening": {"shrine": 15, "factory": 20, "shipyard": 5},

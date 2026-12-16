@@ -1,11 +1,3 @@
-# OVERTURE CI — correctness gate.
-#
-# Guarantees on every push/PR:
-#   * the engine BUILDS, and stays BIT-EXACT vs the pinned golden vectors
-#     (engine/src/data.rs embeds data/ via include_dir!, so a clean checkout that
-#     passes the golden tests also proves the SHIPPED binary's data path works), and
-#   * the desktop app type-checks on both ship targets — macOS + Windows.
-
 name: CI
 
 on:
@@ -13,7 +5,9 @@ on:
     branches: [main, master]
   pull_request:
 
-# Cancel superseded runs on the same ref so a rapid push series doesn't queue up.
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -26,29 +20,33 @@ jobs:
     name: engine · bit-exact
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: engine
       # The engine is pure Rust — no system deps. Prove it builds, then that it stays
       # bit-exact across all engine test suites (golden vectors + combat).
       - name: build engine
-        run: cargo build --manifest-path engine/Cargo.toml
+        run: cargo build --locked --manifest-path engine/Cargo.toml
       - name: bit-exact tests
-        run: cargo test --manifest-path engine/Cargo.toml --tests
+        run: cargo test --locked --manifest-path engine/Cargo.toml --tests
 
   app:
-    name: app · compiles (${{ matrix.os }})
+    name: app · native tests (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: app/src-tauri
       # `frontendDist` points at app/dist, which Tauri's generate_context! embeds at
@@ -61,16 +59,21 @@ jobs:
           cd app
           rm -rf dist && mkdir dist && cp index.html dist/ && cp -r src dist/
       - name: cargo check
-        run: cargo check --manifest-path app/src-tauri/Cargo.toml
+        run: cargo check --locked --manifest-path app/src-tauri/Cargo.toml
+
+      - name: native tests
+        run: cargo test --locked --manifest-path app/src-tauri/Cargo.toml
 
   frontend:
-    name: frontend · syntax
+    name: frontend · syntax and tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: 20
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.23.4
       # No bundler — the frontend is hand-authored ES modules loaded directly by the
       # webview. A syntax pass over every module is the cheap, meaningful lint.
       - name: node --check all modules
@@ -79,3 +82,5 @@ jobs:
             echo "checking $f"
             node --check "$f"
           done
+      - name: Test the browser preview and planner
+        run: node --test app/tests/*.test.mjs

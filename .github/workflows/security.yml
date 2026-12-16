@@ -1,0 +1,60 @@
+name: Dependency security
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  schedule:
+    - cron: "23 13 * * 1"
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: Exact release commit to scan (empty uses the triggering ref)
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  rustsec:
+    name: RustSec · both lockfiles
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref || github.sha }}
+      - name: Install cargo-audit 0.23.0
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o audit.tgz https://github.com/RustSec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz
+          echo "b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  audit.tgz" | sha256sum -c -
+          tar -xzf audit.tgz
+          echo "$PWD/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0" >> "$GITHUB_PATH"
+      - name: Audit engine
+        run: cargo audit --file engine/Cargo.lock --deny warnings
+      - name: Audit desktop app
+        run: cargo audit --file app/src-tauri/Cargo.lock --deny warnings
+
+  osv:
+    name: OSV · GitHub and ecosystem advisories
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref || github.sha }}
+      - name: Install OSV-Scanner 2.7.1
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o osv-scanner https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64
+          echo "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8  osv-scanner" | sha256sum -c -
+          chmod +x osv-scanner
+      - name: Scan both Cargo lockfiles
+        run: >-
+          "$RUNNER_TEMP/osv-scanner" scan source
+          --lockfile=engine/Cargo.lock
+          --lockfile=app/src-tauri/Cargo.lock

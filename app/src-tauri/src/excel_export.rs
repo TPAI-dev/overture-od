@@ -996,7 +996,10 @@ fn patch_template(
         let mut entry = source
             .by_index(index)
             .map_err(|error| format!("could not read Excel entry {index}: {error}"))?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|error| format!("could not decode Excel entry {index} name: {error}"))?
+            .into_owned();
         // The chain belongs to the template's old inputs. Keeping it can make
         // Excel-compatible readers trust a partial dependency graph and show
         // the template's cached 425-acre result instead of the exported plan.

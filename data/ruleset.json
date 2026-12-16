@@ -1,41 +1,26 @@
 {
-  "_README": "Current executable game-data provenance. Source-derived race, spell, tech, and wonder JSON starts from the exact tag and commit below, with explicitly recorded live-production corrections applied afterward. disabledDespitePlayable is only for live administrative exclusions not represented by source playable flags. roundPerks mirrors the live round's admin perks (status page), which the read-only API does not publish; keys follow PHP RoundPerkHelper::getPerkTypes and days are inclusive round days.",
-  "id": "round52",
-  "round": 52,
-  "sourceTag": "1.52.0",
-  "sourceCommit": "e7d3db4268ed176674a7fba44188b95d8c554595",
+  "_README": "Game data from the pinned OpenDominion release. disabledDespitePlayable lists races excluded from player selection. OVERTURE defaults to the Pirates Test Round settings (API round 88, checked 2026-12-16).",
+  "id": "round53",
+  "round": 53,
+  "sourceTag": "1.53.0",
+  "sourceCommit": "143f0b16b3724307b790796f732bd5093ce103d6",
   "dailyBonuses": {
     "platinumPerPeasant": 4,
     "researchPoints": 350,
     "landAcres": 20
   },
-  "disabledDespitePlayable": [],
+  "disabledDespitePlayable": [
+    "pirate"
+  ],
   "productionOverrides": {},
-  "roundPerks": [
-    {
-      "name": "Ancient Library",
-      "key": "invest_bonus",
-      "value": 10,
-      "alignment": "good",
-      "untilDay": 18,
-      "description": "Castle investment bonus +10%, good races, ending day 18 (status page 'Age of the Orc', read 2026-10-17)"
-    },
-    {
-      "name": "Crumbling Library",
-      "key": "invest_bonus",
-      "value": 5,
-      "alignment": "good",
-      "fromDay": 19,
-      "untilDay": 33,
-      "description": "Castle investment bonus +5%, good races, active days 19-33"
-    },
-    {
-      "name": "Desecrated Halls",
-      "key": "tech_production",
-      "value": 15,
-      "alignment": "evil",
-      "untilDay": 33,
-      "description": "Research point production +15%, evil races, ending day 33"
-    }
-  ]
+  "roundPerks": [],
+  "overtureRoundPerks": [
+    { "key": "disable_building", "value": "gryphon_nest" },
+    { "key": "enable_building", "value": "shipyard" },
+    { "key": "unprotected_boat_platinum_production", "value": 3, "fromDay": 3 },
+    { "key": "treasure_hunts", "value": 1 }
+  ],
+  "sourceDecisions": {
+    "pirate": "The developer lists Pirate as bots only in CHANGELOG.md despite playable: true in the YAML."
+  }
 }

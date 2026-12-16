@@ -1,0 +1,89 @@
+{
+    "attacker": {
+        "race": "sylvan",
+        "land": {
+            "plain": 1000
+        },
+        "military": {
+            "unit4": 3000
+        },
+        "prestige": 250,
+        "morale": 100
+    },
+    "target": {
+        "race": "human",
+        "land": {
+            "plain": 403,
+            "hill": 126,
+            "forest": 129,
+            "water": 202
+        },
+        "boats": 12,
+        "buildings": {
+            "dock": 60
+        },
+        "military": {
+            "unit2": 2600
+        },
+        "prestige": 250,
+        "morale": 100
+    },
+    "attackerSpells": [
+        "low_tide",
+        "verdant_bloom"
+    ],
+    "attackerTechs": [],
+    "unitsSent": {
+        "1": 0,
+        "2": 0,
+        "3": 0,
+        "4": 3000
+    },
+    "warships": 160,
+    "discounted_land": null,
+    "prestige_range_sweep": null,
+    "computed": {
+        "range": 86,
+        "in_range": true,
+        "op": 22192.5,
+        "temple_reduction": 0,
+        "dp_with_temples": 7800,
+        "land_lost": 47,
+        "land_lost_by_type": {
+            "plain": 23,
+            "water": 12,
+            "forest": 8,
+            "hill": 4
+        },
+        "land_gained_by_type": {
+            "plain": 30,
+            "water": 5,
+            "forest": 54,
+            "hill": 5
+        },
+        "boats_captured": 0,
+        "success": true,
+        "prestige_gain": 58,
+        "prestige_loss": -13,
+        "prestige_penalty": -13,
+        "attacker_units_lost": {
+            "4": 68
+        },
+        "defender_units_lost": {
+            "2": 124
+        },
+        "converted_units": {},
+        "plunder": {},
+        "salvage": {},
+        "attacker_research_points": 250,
+        "research_return_hours": 9,
+        "return_hours": {
+            "1": 12,
+            "2": 12,
+            "3": 12,
+            "4": 9
+        },
+        "slowest_return_hours": 9,
+        "resource_return_hours": 12
+    }
+}

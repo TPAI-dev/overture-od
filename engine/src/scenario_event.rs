@@ -34,6 +34,8 @@ pub enum ScenarioEvent {
         #[serde(rename = "targetDp")]
         target_dp: f64,
         sent: [i64; 4],
+        #[serde(default)]
+        warships: i64,
         #[serde(rename = "landByType", default)]
         land_by_type: HashMap<String, i64>,
         #[serde(default)]
@@ -83,11 +85,15 @@ impl ScenarioEvent {
                 target_land,
                 target_dp,
                 sent,
+                warships,
                 land_by_type,
                 prestige,
                 casualties_override,
                 ..
             } => {
+                if *warships < 0 {
+                    return Err("warships cannot be negative".into());
+                }
                 if *target_land <= 0 {
                     return Err("invasion target land must be positive".to_string());
                 }
@@ -161,6 +167,8 @@ pub struct EventOutcome {
     pub land_return_hour: Option<i64>,
     pub prestige: i64,
     pub prestige_return_hour: Option<i64>,
+    pub research_points: i64,
+    pub research_return_hour: Option<i64>,
     pub op: f64,
     pub target_dp: f64,
     pub range_pct: f64,
@@ -168,6 +176,7 @@ pub struct EventOutcome {
     pub population_freed: i64,
     pub manual_override: bool,
     pub boats_sent: i64,
+    pub warships_sent: i64,
     pub applied_effects: Vec<String>,
 }
 
@@ -188,6 +197,8 @@ impl EventOutcome {
             land_return_hour: None,
             prestige: amount,
             prestige_return_hour: Some(hour),
+            research_points: 0,
+            research_return_hour: None,
             op: 0.0,
             target_dp: 0.0,
             range_pct: 0.0,
@@ -195,6 +206,7 @@ impl EventOutcome {
             population_freed: 0,
             manual_override: false,
             boats_sent: 0,
+            warships_sent: 0,
             applied_effects: Vec::new(),
         }
     }
@@ -249,6 +261,7 @@ pub fn apply_event(
             target_land,
             target_dp,
             sent,
+            warships,
             land_by_type,
             prestige,
             casualties_override,
@@ -259,6 +272,7 @@ pub fn apply_event(
             *target_land,
             *target_dp,
             *sent,
+            *warships,
             land_by_type,
             *prestige,
             *casualties_override,
@@ -268,7 +282,12 @@ pub fn apply_event(
 
 /// Combat OP of exactly the sent army against a target at `target_land`.
 /// A temporary state prevents troops left at home from inflating the result.
-fn sent_combat_op(attacker: &DominionState, target_land: i64, sent: [i64; 4]) -> f64 {
+fn sent_combat_op(
+    attacker: &DominionState,
+    target_land: i64,
+    sent: [i64; 4],
+    warships: i64,
+) -> f64 {
     let mut sent_state = attacker.clone();
     sent_state.military_unit1 = sent[0];
     sent_state.military_unit2 = sent[1];
@@ -276,7 +295,7 @@ fn sent_combat_op(attacker: &DominionState, target_land: i64, sent: [i64; 4]) ->
     sent_state.military_unit4 = sent[3];
     let mut target = DominionState::default();
     target.land_plain = target_land;
-    combat::offensive_power_combat(&sent_state, &target)
+    combat::offensive_power_with_warships(&sent_state, &target, warships)
 }
 
 fn defense_for_units(s: &DominionState, units: [i64; 4], include_draftees: bool) -> f64 {
@@ -309,8 +328,7 @@ fn passes_40_rule(s: &DominionState, sent: [i64; 4], returning: [i64; 4]) -> boo
 
 /// PHP's 5:4 send ceiling, using unclamped after-send home DP. The land-based
 /// minimum-defense floor must not inflate the legal offense ceiling.
-fn passes_54_rule(s: &DominionState, target_land: i64, sent: [i64; 4]) -> bool {
-    let op = sent_combat_op(s, target_land, sent);
+fn passes_54_rule(s: &DominionState, op: f64, sent: [i64; 4]) -> bool {
     let home = [
         s.military_unit1 - sent[0],
         s.military_unit2 - sent[1],
@@ -341,10 +359,14 @@ fn apply_invasion(
     target_land: i64,
     target_dp: f64,
     sent: [i64; 4],
+    warships: i64,
     land_by_type: &HashMap<String, i64>,
     prestige: i64,
     casualties_override: Option<[i64; 4]>,
 ) -> Result<EventOutcome, String> {
+    if !crate::hero::can_invade(state) {
+        return Err("Disarmament prevents invasions".into());
+    }
     for slot in 1..=4 {
         let available = calc::military_slot_count(state, slot);
         if sent[slot - 1] > available {
@@ -372,26 +394,41 @@ fn apply_invasion(
         ));
     }
 
-    let op = sent_combat_op(state, target_land, sent);
+    if warships > crate::rounding::rfloor(state.resource_warships) {
+        return Err("not enough warships readied".into());
+    }
+    // MilitaryCalculator::getDefensivePower floors a target's full army.
+    // Use that same defense for the outcome, losses and conversions.
+    let target_dp = target_dp.max(crate::config::minimum_defense(target_land));
+    let op = sent_combat_op(state, target_land, sent, warships);
     if op <= target_dp {
         return Err(format!(
             "invasion would fail: {:.0} OP does not beat {:.0} target DP",
             op, target_dp
         ));
     }
+    // InvasionService::hasEnoughDefense exempts sends with no defensive power.
+    if state.round_day <= 1 {
+        let sent_dp = defense_for_units(state, sent, false);
+        if sent_dp > 0.0 && calc::defensive_power(state) - sent_dp < calc::min_defense(state) {
+            return Err("day 1 invasions must leave the minimum defense at home".to_string());
+        }
+    }
     let returning = returning_invasion_units(state);
     if !passes_40_rule(state, sent, returning) {
         return Err("invasion must leave enough defensive power at home (40% rule)".to_string());
     }
-    if !passes_54_rule(state, target_land, sent) {
+    if !passes_54_rule(state, op, sent) {
         return Err(
             "invasion sends too much offense for the defensive power left home (5:4 rule)"
                 .to_string(),
         );
     }
 
-    let mut target_state = DominionState::default();
-    target_state.land_plain = target_land;
+    let target_state = DominionState {
+        land_plain: target_land,
+        ..DominionState::default()
+    };
     let calculated = combat::offensive_casualties_given(state, &target_state, sent, op, target_dp);
     let casualties = casualties_override.unwrap_or(calculated);
     for slot in 0..4 {
@@ -405,10 +442,18 @@ fn apply_invasion(
     }
     let survivors = std::array::from_fn(|idx| sent[idx] - casualties[idx]);
     let range_pct = combat::dominion_range(calc::total_land(state), target_land);
-    let mut converted = combat::conversions_given(state, &target_state, sent, op, target_dp);
+    let mut converted = combat::conversions_given_with_warships(
+        state,
+        &target_state,
+        sent,
+        op,
+        target_dp,
+        warships,
+    );
     let upgrades = combat::conversion_upgrades(state, survivors, range_pct);
+    let from_casualties = combat::casualty_upgrades(state, casualties, range_pct);
     for slot in 0..4 {
-        converted[slot] += upgrades[slot];
+        converted[slot] += upgrades[slot] + from_casualties[slot];
     }
     let casualty_total = casualties
         .iter()
@@ -423,10 +468,19 @@ fn apply_invasion(
         .ok_or_else(|| "net population change is too large".to_string())?;
     let return_hours = std::array::from_fn(|idx| combat::unit_return_hours(state, idx + 1));
     let slowest_return = combat::slowest_unit_return_hours(state, sent);
+    // Scenario events model fresh targets. Research travels with the surviving army.
+    let research_points = combat::invasion_research_points_no_war(state, target_land, true, false);
+    let research_hours = combat::slowest_unit_return_hours(state, survivors);
 
-    let ordered_land = LAND_TYPES
-        .iter()
-        .map(|land| ((*land).to_string(), *land_by_type.get(*land).unwrap_or(&0)))
+    let mut gained =
+        combat::LAND_TYPE_KEYS.map(|land| land_by_type.get(land).copied().unwrap_or_default());
+    let mut order = [0, 1, 2, 3, 4, 5, 6];
+    order.sort_by_key(|&i| std::cmp::Reverse(gained[i]));
+    combat::rezone_gains(state, &mut gained, order);
+    let ordered_land = combat::LAND_TYPE_KEYS
+        .into_iter()
+        .zip(gained)
+        .map(|(land, n)| (land.to_string(), n))
         .collect::<BTreeMap<_, _>>();
     let land_total = ordered_land
         .values()
@@ -458,6 +512,23 @@ fn apply_invasion(
         .collect::<Vec<_>>();
     let boats_sent = boats_by_return.iter().map(|(_, boats)| *boats).sum::<i64>();
 
+    if warships > 0 {
+        let hours = combat::warship_return_hours(state);
+        state.resource_warships -= warships as f64;
+        for (resource, per_ship) in [
+            ("resource_warships", 1),
+            ("resource_ore", 30),
+            ("resource_lumber", 25),
+            ("resource_gems", 60),
+        ] {
+            state.queue.push(QueueEntry {
+                source: "invasion".into(),
+                resource: resource.into(),
+                hours,
+                amount: warships * per_ship,
+            });
+        }
+    }
     state.military_unit1 -= sent[0];
     state.military_unit2 -= sent[1];
     state.military_unit3 -= sent[2];
@@ -501,6 +572,7 @@ fn apply_invasion(
     }
     if land_total > 0 {
         state.stat_total_land_conquered = conquered_total;
+        crate::hero::gain_invasion_xp(state, land_total, range_pct);
         if range_pct >= 75.0 {
             state.queue.push(QueueEntry {
                 source: "invasion".to_string(),
@@ -509,6 +581,14 @@ fn apply_invasion(
                 amount: land_total,
             });
         }
+    }
+    if research_points > 0 {
+        state.queue.push(QueueEntry {
+            source: "invasion".into(),
+            resource: "resource_tech".into(),
+            hours: research_hours,
+            amount: research_points,
+        });
     }
     if prestige > 0 {
         state.queue.push(QueueEntry {
@@ -519,7 +599,7 @@ fn apply_invasion(
         });
     }
 
-    let morale_delta = -combat::morale_cost(range_pct);
+    let morale_delta = -combat::invasion_morale_cost(state, range_pct);
     state.morale = (state.morale + morale_delta).max(0);
     let applied_effects = combat::apply_post_invasion_self_effects(state, true, range_pct);
 
@@ -538,6 +618,8 @@ fn apply_invasion(
         land_return_hour: (land_total > 0).then_some(hour + LAND_RETURN_HOURS),
         prestige,
         prestige_return_hour: (prestige > 0).then_some(hour + slowest_return),
+        research_points,
+        research_return_hour: (research_points > 0).then_some(hour + research_hours),
         op,
         target_dp,
         range_pct,
@@ -545,6 +627,7 @@ fn apply_invasion(
         population_freed,
         manual_override: casualties_override.is_some(),
         boats_sent,
+        warships_sent: warships,
         applied_effects,
     })
 }

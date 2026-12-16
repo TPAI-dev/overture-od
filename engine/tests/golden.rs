@@ -16,6 +16,15 @@ fn as_i64(v: &serde_json::Value) -> i64 {
     }
 }
 
+fn as_f64(v: &serde_json::Value) -> f64 {
+    match v {
+        serde_json::Value::Number(n) => n.as_f64().unwrap_or(0.0),
+        serde_json::Value::String(s) => s.parse::<f64>().unwrap_or(0.0),
+        serde_json::Value::Bool(b) => *b as i64 as f64,
+        _ => 0.0,
+    }
+}
+
 const FIELDS: &[&str] = &[
     "resource_platinum",
     "resource_food",
@@ -60,14 +69,17 @@ const FIELDS: &[&str] = &[
     "building_shrine",
     "building_barracks",
     "building_dock",
+    "building_shipyard",
     "morale",
     "prestige",
     "protection_ticks_remaining",
     "improvement_science",
     "improvement_walls",
     "draft_rate",
-    "resource_gems",
-    "resource_tech",
+    "improvement_forges",
+    "improvement_keep",
+    "improvement_spires",
+    "improvement_harbor",
 ];
 
 fn check(file: &str) {
@@ -98,6 +110,25 @@ fn check(file: &str) {
                 gs["label"]
             );
         }
+        // Boats are DECIMAL in the live DB and accrue fractionally from docks.
+        // Preserve the fractional fleet rather than truncating it through FIELDS.
+        for (field, actual) in [
+            ("resource_warships", es.resource_warships),
+            ("resource_ships", es.resource_treasure_ships),
+        ] {
+            let expected = as_f64(&gattrs[field]);
+            assert!(
+                (actual - expected).abs() < 0.00005,
+                "{file} step {i} {field}: {actual} != {expected}"
+            );
+        }
+        let e_boats = es.resource_boats;
+        let g_boats = as_f64(&gattrs["resource_boats"]);
+        assert!(
+            (e_boats - g_boats).abs() < 0.0005,
+            "{file} step {i} ({}): resource_boats engine={e_boats} golden={g_boats}",
+            gs["label"]
+        );
         // Defensive power (computed value from the oracle).
         let e_dp = engine::calc::defensive_power(es);
         let g_dp = gs["computed"]["dp"].as_f64().unwrap_or(0.0);
@@ -156,6 +187,88 @@ fn check(file: &str) {
             assert!(
                 (e - g).abs() < 0.5,
                 "{file} step {i} ({}): dp_vs_self_temple engine={e} golden={g}",
+                gs["label"]
+            );
+        }
+        // ---- Hero (guarded — only on vectors emitted with a `hero` block). ----
+        if let Some(hero) = gs.get("hero").filter(|h| !h.is_null()) {
+            assert_eq!(
+                es.hero_class,
+                hero["class"].as_str().unwrap_or(""),
+                "{file} step {i} ({}): hero class",
+                gs["label"]
+            );
+            let g_xp = hero["experience"].as_f64().unwrap_or(0.0);
+            assert!(
+                (es.hero_experience - g_xp).abs() < 1e-6,
+                "{file} step {i} ({}): hero xp engine={} golden={g_xp}",
+                gs["label"],
+                es.hero_experience
+            );
+            let g_upgrades: Vec<String> = hero["upgrades"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut e_upgrades = es.hero_upgrades.clone();
+            e_upgrades.sort();
+            assert_eq!(
+                e_upgrades, g_upgrades,
+                "{file} step {i} ({}): hero upgrades",
+                gs["label"]
+            );
+            assert_eq!(
+                serde_json::json!(es.hero_skills),
+                hero["skills"],
+                "{file} step {i}: hero skills"
+            );
+            assert_eq!(es.hero_renown, hero["renown"], "{file} step {i}: renown");
+            assert_eq!(
+                es.hero_class_changed, hero["class_changed"],
+                "{file} step {i}: class changed"
+            );
+        }
+        // Hero passive channels + multipliers (guarded).
+        if let Some(g) = gs["computed"]["hero_platinum_perk"].as_f64() {
+            let e = engine::calc::hero_perk_multiplier(es, "platinum_production");
+            assert!(
+                (e - g).abs() < 1e-9,
+                "{file} step {i} ({}): hero_platinum_perk engine={e} golden={g}",
+                gs["label"]
+            );
+        }
+        if let Some(g) = gs["computed"]["hero_max_population_perk"].as_f64() {
+            let e = engine::calc::hero_perk_multiplier(es, "max_population");
+            assert!(
+                (e - g).abs() < 1e-9,
+                "{file} step {i} ({}): hero_max_population_perk engine={e} golden={g}",
+                gs["label"]
+            );
+        }
+        if let Some(g) = gs["computed"]["hero_construction_perk"].as_f64() {
+            let e = engine::calc::hero_perk_multiplier(es, "construction_cost");
+            assert!(
+                (e - g).abs() < 1e-9,
+                "{file} step {i} ({}): hero_construction_perk engine={e} golden={g}",
+                gs["label"]
+            );
+        }
+        if let Some(g) = gs["computed"]["hero_xp_multiplier"].as_f64() {
+            let e = engine::calc::hero_experience_multiplier(es);
+            assert!(
+                (e - g).abs() < 1e-9,
+                "{file} step {i} ({}): hero_xp_multiplier engine={e} golden={g}",
+                gs["label"]
+            );
+        }
+        if let Some(g) = gs["computed"]["hero_bonus_multiplier"].as_f64() {
+            let e = engine::calc::hero_passive_bonus_multiplier(es);
+            assert!(
+                (e - g).abs() < 1e-9,
+                "{file} step {i} ({}): hero_bonus_multiplier engine={e} golden={g}",
                 gs["label"]
             );
         }
@@ -331,7 +444,13 @@ fn woodelf_rezone() {
 
 #[test]
 fn planewalker_homes() {
-    check("planewalker_homes.json"); // home_housing −5 (starting peasants) + not_trainable slots
+    check("planewalker_homes.json");
+    for b in ["home", "barracks"] {
+        let state = engine::config::start_state("advanced", 0, "planewalker");
+        assert!(
+            engine::plan::opening_build_error_for_state(&state, &[(b.into(), 1)].into()).is_some()
+        );
+    }
 }
 
 #[test]
@@ -351,4 +470,73 @@ fn round_perks_good_invest() {
 #[test]
 fn round_perks_evil_tech() {
     check("round_perks_evil_tech.json");
+}
+
+#[test]
+fn round_perks_all_channels() {
+    // Every wired RoundPerkHelper key at once, all-races plus a stacking
+    // good-only platinum perk: production multipliers, raw per-building
+    // amounts, max population, construction/explore cost, offense/defense.
+    check("round_perks_all_channels.json");
+}
+
+#[test]
+fn seasonal_shipyard() {
+    check("seasonal_shipyard.json");
+}
+#[test]
+fn pirate_housing() {
+    check("pirate_housing.json");
+}
+
+#[test]
+fn treasure_forecast() {
+    check("treasure_forecast.json");
+    let v: serde_json::Value =
+        serde_json::from_str(include_str!("golden/treasure_forecast.json")).unwrap();
+    let sc: Scenario = serde_json::from_value(v["scenario"].clone()).unwrap();
+    let mut s = run(&sc).pop().unwrap();
+    let forecast = serde_json::to_value(engine::treasure::estimate(&s)).unwrap();
+    for field in [
+        "ships",
+        "value",
+        "finderRarity",
+        "maps",
+        "relics",
+        "leftover",
+    ] {
+        assert_eq!(forecast[field], v["treasureForecast"][field], "{field}");
+    }
+    assert!(!engine::treasure::send(&mut s));
+    s.protection_finished = true;
+    s.protection_ticks_remaining = 0;
+    s.resource_treasure_ships += 0.25;
+    assert!(engine::treasure::send(&mut s));
+    assert_eq!(s.resource_treasure_ships, 0.25);
+    for _ in 0..12 {
+        assert!(!engine::treasure::can_send(&s));
+        s = engine::tick::tick(&s);
+    }
+    assert!(engine::treasure::can_send(&s));
+    assert_eq!(s.resource_treasure_ships, 10.75);
+}
+
+#[test]
+fn hero_alchemist_shrines() {
+    check("hero_alchemist_shrines.json");
+}
+
+#[test]
+fn hero_class_switch() {
+    check("hero_class_switch.json");
+}
+
+#[test]
+fn hero_explore_xp_postoop() {
+    check("hero_explore_xp_postoop.json");
+}
+
+#[test]
+fn hero_transmutation_bank() {
+    check("hero_transmutation_bank.json");
 }

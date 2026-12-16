@@ -1,8 +1,8 @@
 //! Lossless OVERTURE -> community Excel-sim handoff.
 //!
 //! The reviewed Round 51 workbook supplies formulas, VBA, drawings, controls,
-//! and styles. We patch its established orange input cells and the two race
-//! training costs changed for Round 52, discard the template's stale
+//! and styles. We patch its established orange input cells and updated
+//! training prices from the compiled race data, discard the template's stale
 //! formula caches/calculation chain, and force a full recalculation when the
 //! generated `.xlsm` is opened.
 
@@ -215,8 +215,9 @@ pub fn render_overture_plan(plan_in: &Value) -> Result<RenderedWorkbook, String>
     let scenario_value = plan::scenario_value_from_overture_plan(&replay_plan);
     let scenario: plan::Scenario = serde_json::from_value(scenario_value)
         .map_err(|error| format!("could not build Excel replay scenario: {error}"))?;
-    let start_land = calc::total_land(&plan::start_state(&scenario));
-    if let Some(error) = plan::opening_build_error(&scenario.opening_build, start_land) {
+    let start = plan::start_state(&scenario);
+    let start_land = calc::total_land(&start);
+    if let Some(error) = plan::opening_build_error_for_state(&start, &scenario.opening_build) {
         return Err(error);
     }
     let resolved = resolve_hour_actions(&replay_plan, &scenario)?;
@@ -235,9 +236,20 @@ pub fn render_overture_plan(plan_in: &Value) -> Result<RenderedWorkbook, String>
             .unwrap_or(0),
     );
     let export_hours = max_planned_hour.min(MAX_EXCEL_HOUR);
-    let mut warnings = vec![
-        "Excel's Round 51 formulas do not include Round 52 alignment bonuses for late starts and post-protection play".to_string(),
-    ];
+    let mut warnings = Vec::new();
+    if scenario
+        .round_perks
+        .as_ref()
+        .is_some_and(|perks| !perks.is_empty())
+    {
+        warnings.push(
+            "The Round 51 workbook cannot apply seasonal rules, ship production or smuggling."
+                .to_string(),
+        );
+    }
+    if plan::guard_schedule(&replay_plan)?.is_some() {
+        warnings.push("The workbook does not model Guard membership or its tax.".to_string());
+    }
     if max_planned_hour > MAX_EXCEL_HOUR {
         warnings.push(format!(
             "Excel ends at hour {MAX_EXCEL_HOUR}; later OVERTURE actions were not exported"
@@ -275,7 +287,7 @@ pub fn render_overture_plan(plan_in: &Value) -> Result<RenderedWorkbook, String>
         ));
     }
     warnings.push(
-        "the workbook recalculates with its own formulas; OVERTURE remains the bit-exact source of truth"
+        "Excel uses Round 51 formulas. Check current race bonuses, heroes, shrine land and barren acres in OVERTURE."
             .to_string(),
     );
 
@@ -287,11 +299,16 @@ pub fn render_overture_plan(plan_in: &Value) -> Result<RenderedWorkbook, String>
     })
 }
 
-// Coordinates are tied to the hash-verified template: the Garou row is slot 4,
-// and the FrostMage row is slot 3. Read values from the compiled ruleset so the
-// exported workbook and the desktop engine use the same training prices.
+// Unit rows in the hash-verified Round 51 workbook whose prices have since changed.
 fn write_current_race_costs(edits: &mut WorkbookEdits) -> Result<(), String> {
-    for (race_key, unit_index, cell) in [("lycanthrope", 3, "G60"), ("icekin", 2, "G71")] {
+    for (race_key, unit_index, cell) in [
+        ("sylvan", 3, "G36"),
+        ("undead-rework", 0, "G49"),
+        ("undead-rework", 1, "G50"),
+        ("undead-rework", 3, "G52"),
+        ("lycanthrope", 3, "G60"),
+        ("icekin", 2, "G71"),
+    ] {
         let cost = data::get()
             .races
             .get(race_key)
@@ -533,8 +550,6 @@ fn write_overview(
             "opening build places {specified} buildings on only {start_land} starting acres"
         ));
     }
-    let homes = values.get("home").copied().unwrap_or(0) + start_land - specified;
-    values.insert("home".to_string(), homes);
     for (building, cell) in columns {
         edits.set_i64(OVERVIEW, cell, values.get(building).copied().unwrap_or(0));
     }
@@ -799,7 +814,7 @@ fn resolve_hour_actions(
     scenario: &plan::Scenario,
 ) -> Result<HashMap<usize, ResolvedHour>, String> {
     let events = plan::scenario_events_from_overture_plan(replay_plan)?;
-    let states = plan::run_with_events(scenario, &events)?;
+    let states = plan::run_with_guard(scenario, &events, plan::guard_schedule(replay_plan)?)?;
     const BASE: usize = 2;
     let protection = scenario.ticks.len();
     if protection != PROTECTION_HOURS {
@@ -824,7 +839,7 @@ fn resolve_hour_actions(
             .get(state_index(hour))
             .ok_or_else(|| format!("missing entering state for hour {hour}"))?
             .clone();
-        state.round_day = plan::round_day_for_hour(scenario.days_late, hour as i64);
+        state.round_day = scenario.round_day_for_hour(hour as i64);
         resolve_actions_into(
             hour,
             &mut state,
@@ -843,7 +858,7 @@ fn resolve_hour_actions(
             .ok_or_else(|| "missing pre-OOP state".to_string())?
             .clone();
         state.protection_finished = true;
-        state.round_day = plan::round_day_for_hour(scenario.days_late, OOP_HOUR as i64);
+        state.round_day = scenario.round_day_for_hour(OOP_HOUR as i64);
         resolve_actions_into(
             OOP_HOUR,
             &mut state,
@@ -861,7 +876,7 @@ fn resolve_hour_actions(
             .get(state_index(hour))
             .ok_or_else(|| format!("missing entering state for post-OOP hour {hour}"))?
             .clone();
-        state.round_day = plan::round_day_for_hour(scenario.days_late, hour as i64);
+        state.round_day = scenario.round_day_for_hour(hour as i64);
         resolve_actions_into(hour, &mut state, actions, output.entry(hour).or_default())?;
     }
     Ok(output)
@@ -988,7 +1003,10 @@ fn patch_template(
         let mut entry = source
             .by_index(index)
             .map_err(|error| format!("could not read Excel entry {index}: {error}"))?;
-        let name = entry.name().to_string();
+        let name = entry
+            .name()
+            .map_err(|error| format!("could not decode Excel entry {index} name: {error}"))?
+            .into_owned();
         // The chain belongs to the template's old inputs. Keeping it can make
         // Excel-compatible readers trust a partial dependency graph and show
         // the template's cached 425-acre result instead of the exported plan.
@@ -1583,7 +1601,7 @@ mod tests {
             "stale template result must not survive export"
         );
         assert!(cell_fragment(&rendered.bytes, OVERVIEW, "B14").contains("Human"));
-        assert!(cell_fragment(&rendered.bytes, OVERVIEW, "L16").contains("<v>225</v>"));
+        assert!(cell_fragment(&rendered.bytes, OVERVIEW, "L16").contains("<v>0</v>"));
         assert!(cell_fragment(&rendered.bytes, OVERVIEW, "L17").contains("<v>100</v>"));
         assert!(cell_fragment(&rendered.bytes, EXPLORE, "S4").contains("<v>1</v>"));
         assert!(cell_fragment(&rendered.bytes, EXPLORE, "T4").contains("<v>2</v>"));
@@ -1603,18 +1621,20 @@ mod tests {
     }
 
     #[test]
-    fn exports_round_52_race_costs_and_reports_unmodeled_round_bonuses() {
+    fn exports_current_race_costs_and_preserves_workbook_formulas() {
         let rendered = render_overture_plan(&json!({
-            "race": "icekin", "opening": {}, "hours": []
+            "race": "icekin", "opening": {"farm": 1}, "hours": []
         }))
         .expect("export succeeds");
-        // The template is the R51 reference; the exported data follows R52.
+        // The template is the R51 reference; the exported data follows the current ruleset.
         assert!(cell_fragment(TEMPLATE, RACE_DATA, "G60").contains("<v>1115</v>"));
         assert!(cell_fragment(TEMPLATE, RACE_DATA, "G71").contains("<v>965</v>"));
-        assert!(cell_fragment(&rendered.bytes, RACE_DATA, "G60").contains("<v>1150</v>"));
+        assert!(cell_fragment(&rendered.bytes, RACE_DATA, "G60").contains("<v>1135</v>"));
         assert!(cell_fragment(&rendered.bytes, RACE_DATA, "G71").contains("<v>995</v>"));
-        // Both former production overrides already match the upstream R52 values.
-        assert!(cell_fragment(&rendered.bytes, RACE_DATA, "G36").contains("<v>950</v>"));
+        assert!(cell_fragment(&rendered.bytes, RACE_DATA, "G36").contains("<v>925</v>"));
+        assert!(cell_fragment(&rendered.bytes, RACE_DATA, "G49").contains("<v>275</v>"));
+        assert!(cell_fragment(&rendered.bytes, RACE_DATA, "G50").contains("<v>300</v>"));
+        assert!(cell_fragment(&rendered.bytes, RACE_DATA, "G52").contains("<v>860</v>"));
         assert!(cell_fragment(&rendered.bytes, RACE_DATA, "G96").contains("<v>1000</v>"));
         assert!(cell_fragment(&rendered.bytes, MILITARY, "BU4").contains(
             "archmage_plat + IF(TblMagic[[#This Row],[Active Arc Infusion]]&gt;0,400,0)"
@@ -1622,7 +1642,7 @@ mod tests {
         assert!(rendered
             .warnings
             .iter()
-            .any(|warning| warning.contains("Round 52 alignment bonuses")));
+            .any(|warning| warning.contains("Round 51 formulas")));
         assert_eq!(
             unzip_entry(&rendered.bytes, "xl/vbaProject.bin"),
             unzip_entry(TEMPLATE, "xl/vbaProject.bin")
@@ -1649,7 +1669,7 @@ mod tests {
     fn rejects_more_improvement_allocations_than_excel_exposes() {
         let plan = json!({
             "race": "human",
-            "opening": {},
+            "opening": {"farm": 1},
             "hours": [[
                 {"type":"improve","resource":"gems","data":{
                     "science":1,"keep":1,"spires":1,"walls":1
@@ -1675,7 +1695,7 @@ mod tests {
             .collect::<Vec<_>>();
         let plan = json!({
             "race": "human",
-            "opening": {},
+            "opening": {"farm": 1},
             "hours": [actions]
         });
         let error = render_overture_plan(&plan).err().expect("export must fail");
@@ -1686,7 +1706,7 @@ mod tests {
     fn rejects_action_values_that_exceed_the_export_safety_limit() {
         let plan = json!({
             "race": "human",
-            "opening": {},
+            "opening": {"farm": 1},
             "hours": [[{
                 "type":"construct",
                 "building":"home",
@@ -1701,7 +1721,7 @@ mod tests {
     fn rejects_oversized_plan_payloads() {
         let plan = json!({
             "race": "human",
-            "opening": {},
+            "opening": {"farm": 1},
             "hours": [],
             "padding": "x".repeat(MAX_PLAN_BYTES)
         });
@@ -1713,7 +1733,7 @@ mod tests {
     fn safely_truncates_hours_beyond_the_excel_action_grid() {
         let plan = json!({
             "race": "human",
-            "opening": {},
+            "opening": {"farm": 1},
             "hours": vec![json!([]); MAX_EXCEL_HOUR + 1]
         });
         let rendered = render_overture_plan(&plan).expect("bounded export succeeds");

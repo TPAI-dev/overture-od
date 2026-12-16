@@ -5,7 +5,7 @@
 //! food/starvation and the prestige cap, and decrement the remaining queue.
 
 use crate::calc;
-use crate::rounding::rfloor;
+use crate::rounding::{php_round, rfloor};
 use crate::state::{DominionState, QueueEntry};
 
 /// Add an arriving queued amount to the matching field (keys are DB-column style,
@@ -38,6 +38,13 @@ fn add_resource(s: &mut DominionState, key: &str, amount: i64) {
         "building_shrine" => s.building_shrine += amount,
         "building_barracks" => s.building_barracks += amount,
         "building_dock" => s.building_dock += amount,
+        "building_shipyard" => s.building_shipyard += amount,
+        "resource_tech" => s.resource_tech += amount,
+        "resource_ore" => s.resource_ore += amount,
+        "resource_gems" => s.resource_gems += amount,
+        "resource_lumber" => s.resource_lumber += amount,
+        "resource_platinum" => s.resource_platinum += amount,
+        "resource_mana" => s.resource_mana += amount,
         "military_unit1" => s.military_unit1 += amount,
         "military_unit2" => s.military_unit2 += amount,
         "military_unit3" => s.military_unit3 += amount,
@@ -53,10 +60,8 @@ fn add_resource(s: &mut DominionState, key: &str, amount: i64) {
     }
 }
 
-/// Advance one tick (one game hour). Pure: returns the next state.
-pub fn tick(s: &DominionState) -> DominionState {
-    // 1. Resolve arriving queue entries (hours==1) into a working state; decrement
-    //    the rest. Arrived buildings become "built" (no longer constructing).
+/// Resolve arrivals and decrement outstanding queues before hourly production.
+pub fn post_arrival_state(s: &DominionState) -> DominionState {
     let mut sc = s.clone();
     let mut next_queue = Vec::with_capacity(s.queue.len());
     for q in &s.queue {
@@ -69,6 +74,13 @@ pub fn tick(s: &DominionState) -> DominionState {
         }
     }
     sc.queue = next_queue;
+    sc
+}
+
+/// Advance one tick (one game hour). Pure: returns the next state.
+pub fn tick(s: &DominionState) -> DominionState {
+    let mut sc = post_arrival_state(s);
+    crate::hero::sync_daily_rewards(&mut sc);
 
     // 2. Compute growth & production on the post-arrival state.
     let peasant_g = calc::peasant_growth(&sc);
@@ -89,6 +101,7 @@ pub fn tick(s: &DominionState) -> DominionState {
         calc::Starvation::default()
     };
     let morale_g = calc::morale_gain(&sc);
+    let wizard_strength_g = calc::wizard_strength_regen(&sc);
 
     // 3. Apply.
     let mut ns = sc;
@@ -100,7 +113,16 @@ pub fn tick(s: &DominionState) -> DominionState {
     ns.resource_ore += ore;
     ns.resource_gems += gems;
     ns.resource_tech += tech;
-    ns.resource_boats += boats;
+    ns.resource_boats = php_round(ns.resource_boats + boats, 4);
+    ns.resource_warships = calc::warships_after_tick(
+        calc::producing_shipyards(&ns),
+        ns.total_land(),
+        ns.resource_warships,
+    );
+    ns.resource_treasure_ships = php_round(
+        ns.resource_treasure_ships + php_round(calc::treasure_ship_production(&ns), 4),
+        4,
+    );
     ns.improvement_forges += alchemy_forges;
     for (slot, amount) in calc::summons_unit_production(&ns) {
         ns.queue.push(QueueEntry {
@@ -140,6 +162,15 @@ pub fn tick(s: &DominionState) -> DominionState {
 
     // Morale regen (Dominion::getMoraleGain).
     ns.morale += morale_g;
+    if ns.wizard_strength < 100.0 {
+        let recovered = (ns.wizard_strength + wizard_strength_g).min(100.0);
+        // The live dominions column is DECIMAL(6,3); persist the same
+        // three-decimal value rather than accumulating binary-float residue.
+        ns.wizard_strength = crate::rounding::round_int(recovered * 1_000.0) as f64 / 1_000.0;
+    }
+    // OpsCalculator::getResilienceDecay: -20/hour, clamped at zero. Recovery
+    // above was calculated from the pre-decay pool, matching precalculateTick.
+    ns.resilience = (ns.resilience - 20).max(0);
 
     // Track highest land achieved (drives tech cost).
     let tl = ns.total_land();

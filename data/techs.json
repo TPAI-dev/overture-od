@@ -702,7 +702,7 @@
         "y": 13,
         "name": "Rations",
         "perks": {
-            "extra_barren_max_population": 2,
+            "barren_population": 2,
             "food_consumption": -2.5
         },
         "requires": [

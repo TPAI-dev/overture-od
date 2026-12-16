@@ -1,0 +1,97 @@
+{
+    "attacker": {
+        "race": "pirate",
+        "land": {
+            "plain": 1000
+        },
+        "military": {
+            "unit1": 2500,
+            "unit4": 2000
+        },
+        "prestige": 250,
+        "morale": 100
+    },
+    "target": {
+        "race": "human",
+        "land": {
+            "plain": 393,
+            "hill": 126,
+            "forest": 129,
+            "water": 202
+        },
+        "boats": 12,
+        "buildings": {
+            "dock": 60
+        },
+        "military": {
+            "unit2": 2600
+        },
+        "prestige": 250,
+        "morale": 100
+    },
+    "attackerSpells": [
+        "blustery_gale"
+    ],
+    "attackerTechs": [],
+    "unitsSent": {
+        "1": 2500,
+        "2": 0,
+        "3": 0,
+        "4": 2000
+    },
+    "warships": 0,
+    "discounted_land": null,
+    "prestige_range_sweep": null,
+    "computed": {
+        "range": 85,
+        "in_range": true,
+        "op": 24087.499999999996,
+        "temple_reduction": 0,
+        "dp_with_temples": 7800,
+        "land_lost": 46,
+        "land_lost_by_type": {
+            "plain": 22,
+            "water": 11,
+            "forest": 7,
+            "hill": 6
+        },
+        "land_gained_by_type": {
+            "plain": 44,
+            "water": 22,
+            "forest": 14,
+            "hill": 12
+        },
+        "boats_captured": 12,
+        "success": true,
+        "prestige_gain": 56,
+        "prestige_loss": -13,
+        "prestige_penalty": -13,
+        "attacker_units_lost": {
+            "1": 76,
+            "4": 62
+        },
+        "defender_units_lost": {
+            "2": 124
+        },
+        "converted_units": {},
+        "plunder": {
+            "platinum": 2700,
+            "gems": 0,
+            "mana": 0
+        },
+        "salvage": {
+            "lumber": 0,
+            "ore": 0
+        },
+        "attacker_research_points": 250,
+        "research_return_hours": 9,
+        "return_hours": {
+            "1": 9,
+            "2": 9,
+            "3": 9,
+            "4": 9
+        },
+        "slowest_return_hours": 9,
+        "resource_return_hours": 12
+    }
+}

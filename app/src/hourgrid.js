@@ -19,6 +19,7 @@ export function mountHourGrid(host, opts) {
   // opts: { center, radius=6, maxHour, oopHour=49, stateCols:[{key,label,c,get(r),fmt?}],
   //   lanes:[{ key, label, color, read(h)->n, write(h,n,raw), maxAt(h)?, autoAt(h)?->n|null, zeroAt(h)? }],
   //   focusLane: key, onFocusLane(key, hour), moveTargets:[{key,label}], onMoveSpan(from,to,lo,hi),
+  //   availableAt(key,h)? gates individual cells and bulk edits across schedule boundaries.
   //   rowAt(h)->row, recordUndo(label), recompute(editHour)->Promise, afterCommit(h),
   //   onStepHour(dir, fromHour) re-centers the host editor on fromHour+dir,
   //   onCursor(h) tracks the focused row, initialSel:{lo,hi}? restores a span after a remount }
@@ -40,6 +41,7 @@ export function mountHourGrid(host, opts) {
   const focusedLane = lanes.find((l) => l.key === focusKey) || lanes[0];
   const laneBy = (key) => lanes.find((l) => l.key === key);
   const hasMax = !!(focusedLane && focusedLane.maxAt);
+  const availableAt = opts.availableAt || (() => true);
   let anchor = null, active = null, anchorLane = focusKey; // selection endpoints (hour ints; single lane)
 
   // What a cell currently SHOWS: the manual value, else the rule-resolved amount (auto),
@@ -60,11 +62,12 @@ export function mountHourGrid(host, opts) {
     body += `<tr class="hg-row ${cls}">
       <td class="hg-h" data-h="${h}">${pad(h)}${h === center ? '<span class="hg-now">◂</span>' : ""}</td>
       ${lanes.map((l) => {
+        if (!availableAt(l.key, h)) return '<td class="hg-cell" title="Unavailable this hour">—</td>';
         const d = displayOf(l, h);
         const laneCls = (l.key === focusKey ? "" : " hg-lane-dim") + (d.auto ? " hg-auto" : "");
         return `<td class="hg-cell${laneCls}" data-h="${h}" data-lane="${esc(l.key)}"><input class="hg-in" type="text" inputmode="numeric" autocomplete="off" data-h="${h}" data-lane="${esc(l.key)}" value="${cellText(d)}" placeholder="0" aria-label="${esc(l.label)} hour ${pad(h)}"></td>`;
       }).join("")}
-      ${hasMax ? `<td class="hg-max"><button type="button" class="hg-maxbtn" data-h="${h}" title="fill to max">—</button></td>` : ""}
+      ${hasMax ? `<td class="hg-max">${availableAt(focusKey, h) ? `<button type="button" class="hg-maxbtn" data-h="${h}" title="fill to max">—</button>` : ""}</td>` : ""}
       ${stateCols.map((c) => `<td class="hg-state" id="hg-${h}-${c.key}">—</td>`).join("")}
     </tr>`;
   }
@@ -128,7 +131,12 @@ export function mountHourGrid(host, opts) {
     if (!r) { fillEl.hidden = true; fillEl.innerHTML = ""; return; }
     const src = laneBy(anchorLane) || focusedLane;
     const total = (() => { let s = 0; for (let h = r.lo; h <= r.hi; h++) s += displayOf(src, h).v; return s; })();
-    const targets = (opts.moveTargets || []).filter((t) => t.key !== anchorLane);
+    // A move must preserve the whole span. Never clear a source into a closed target.
+    const targets = (opts.moveTargets || []).filter((t) => {
+      if (t.key === anchorLane) return false;
+      for (let h = r.lo; h <= r.hi; h++) if (!availableAt(t.key, h)) return false;
+      return true;
+    });
     fillEl.hidden = false;
     fillEl.innerHTML = `<span class="hg-fill-n">${r.hi - r.lo + 1} hrs · ${int(total)} ${esc(src.label)}</span><input id="hgFillVal" class="hg-fill-in" type="text" inputmode="numeric" autocomplete="off" placeholder="value" aria-label="fill value"><button id="hgFillBtn" class="hg-fill-btn" type="button">fill ↓</button>${targets.length && opts.onMoveSpan ? `<span class="hg-mv-cap">move →</span>${targets.map((t) => `<button type="button" class="hg-mv" data-mv="${esc(t.key)}">${esc(t.label)}</button>`).join("")}` : ""}`;
   }
@@ -145,7 +153,11 @@ export function mountHourGrid(host, opts) {
     const r = selRange(); if (!r) return;
     const lane = laneBy(anchorLane); if (!lane) return;
     opts.recordUndo("edit");
-    for (let h = r.lo; h <= r.hi; h++) { lane.write(h, value, String(value)); const i = inpAt(h, lane.key); if (i) i.value = value > 0 ? String(value) : ""; }
+    for (let h = r.lo; h <= r.hi; h++) {
+      if (!availableAt(lane.key, h)) continue;
+      lane.write(h, value, String(value));
+      const i = inpAt(h, lane.key); if (i) i.value = value > 0 ? String(value) : "";
+    }
     opts.recompute(r.lo).then(() => { refreshState(); opts.afterCommit && opts.afterCommit(r.lo); });
   }
   // The ◂ current-hour marker follows the cursor: the editor's focal hour tracks the focused
@@ -264,7 +276,7 @@ export function mountHourGrid(host, opts) {
     e.preventDefault();
     const startH = +i.dataset.h;
     opts.recordUndo("edit");
-    nums.forEach((raw, k) => { const h = startH + k; if (h < lo || h > hi) return; const v = Math.max(0, Math.floor(+raw.replace(/[^0-9]/g, "") || 0)); lane.write(h, v, raw); const c = inpAt(h, lane.key); if (c) c.value = v > 0 ? String(v) : ""; });
+    nums.forEach((raw, k) => { const h = startH + k; if (h < lo || h > hi || !availableAt(lane.key, h)) return; const v = Math.max(0, Math.floor(+raw.replace(/[^0-9]/g, "") || 0)); lane.write(h, v, raw); const c = inpAt(h, lane.key); if (c) c.value = v > 0 ? String(v) : ""; });
     opts.recompute(startH).then(() => { refreshState(); opts.afterCommit && opts.afterCommit(startH); });
   });
 

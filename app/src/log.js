@@ -13,7 +13,7 @@
 //   • header        /Protection Hour: (\d+)/                  → the hour number only
 //   • hour 0        must be exactly ONE "Construction of … started." (the free
 //                   opening build). processStartingBuildings then requires the placed
-//                   building count to equal the starting land (350).
+//                   building count to be between one and the starting acreage.
 //   • construction  /Construction of ([\w\s,-]*) started/      → "N <Building>" (plural)
 //   • exploration   /Exploration for ([\w\s,-]*) begun…/        → "N <Land>"  (plural)
 //   • rezone        /changes in land are as following: …/        → net "±N <Land>"
@@ -47,7 +47,7 @@ const BUILDING_DISPLAY = {
   ore_mine: "Ore Mines", lumberyard: "Lumberyards", wizard_guild: "Wizard Guilds",
   gryphon_nest: "Gryphon Nests", diamond_mine: "Diamond Mines", school: "Schools",
   factory: "Factories", shrine: "Shrines", barracks: "Barracks", dock: "Docks",
-  forest_haven: "Forest Havens",
+  shipyard: "Shipyards",
 };
 // land key → display (plural, Title Case; water is special-cased in the game's map).
 const LAND_DISPLAY = {
@@ -107,27 +107,16 @@ export function buildLog(plan, trace, meta) {
   const emit = (h, lines) => { if (lines.length) { out.push(header(h)); for (const l of lines) out.push(l); out.push(""); } };
 
   // ── hour 0: the free + instant opening build ───────────────────────────────
-  // The engine auto-fills any UNspecified starting acres as homes (plan.rs
-  // apply_starting_buildings), so the exported hour-0 build must include those implied homes —
-  // otherwise the log under-places acres, the game's import (which requires exactly the 350
-  // starting acres at hour 0) rejects it, AND it would replay a different opening than the app
-  // simulated. Over-specifying (>350) is the only remaining invalid case; the engine rejects it
-  // upstream (opening_build_error), and we still warn here.
-  const START_LAND = 350;
-  const opening = plan.opening || {};
-  const explicit = Object.entries(opening).filter(([, n]) => (n | 0) > 0);
-  const specified = explicit.reduce((s, [, n]) => s + (n | 0), 0);
-  const filled = new Map(explicit.map(([k, n]) => [k, n | 0]));
-  if (specified < START_LAND) filled.set("home", (filled.get("home") || 0) + (START_LAND - specified));
-  const ob = [...filled.entries()].filter(([, n]) => n > 0);
-  if (ob.length) {
-    const sum = ob.reduce((s, [, n]) => s + n, 0);
-    const list = ob.map(([k, n]) => `${ig(n)} ${bldName(k)}`).join(", ");
+  // Unplaced acres stay barren on the race's home terrain. Only placed
+  // buildings belong in the construction line.
+  const opening = Object.entries(rows[0]?.buildings || plan.opening || {}).filter(([, n]) => n > 0);
+  if (opening.length) {
+    const list = opening.map(([k, n]) => `${ig(n)} ${bldName(k)}`).join(", ");
     emit(0, [`Construction of ${list} started.`]);
-    if (sum !== START_LAND) warnings.push(`Opening build places ${sum}/${START_LAND} acres — the game builds ALL ${START_LAND} starting acres at hour 0 and rejects any other count, so trim the opening to exactly ${START_LAND} or hour 0 won't import.`);
   } else {
-    warnings.push(`No opening build — add a ${START_LAND}-acre starting build (the 00 OPENING row) for a complete importable log.`);
+    warnings.push("The game requires at least one starting building.");
   }
+  if (plan.roundPerks) warnings.push("Custom round perks must match the game for the log to replay correctly.");
 
   // ── all hours ───────────────────────────────────────────────────────────────
   // Export EVERY hour in the game's format. The in-game import applies the protection hours
@@ -146,13 +135,23 @@ export function buildLog(plan, trace, meta) {
     if (h === OOP_HOUR) acts = [...oopActs, ...acts];
     if (!acts.length) continue;
     // rows[h] is hour h's post-action state (A_H) — its costs price this hour and its `enter`
-    // field carries the entering wallet renderHour re-gates spells/claims from.
+    // field carries the entering wallet for claims and older traces.
     const entry = rows[h];
     if (!entry || !entry.costs) continue;
+    for (const cast of entry.spellCasts || []) {
+      if (!cast.charged) warnings.push(`Hour ${h} · ${spellName(cast.spell)} did not cast and was omitted from the log.`);
+    }
     emit(h, renderHour(acts, entry, { unitName, home }));
   }
   if (N > OOP_HOUR) {
     warnings.push("Hours 50+ are post-OOP planning — included for reference but ignored by the in-game protection import (it applies hours 1–49).");
+  }
+  const allActions = [...oopActs, ...(plan.hours || []).flat()];
+  if (allActions.some((a) => a.type === "treasure_hunt")) {
+    warnings.push("Treasure hunts are saved in the OVERTURE build and excluded from the protection import log.");
+  }
+  if (allActions.some((a) => a.type?.startsWith("hero_") || a.type === "create_hero" || a.type === "bounties")) {
+    warnings.push("The protection log cannot represent hero actions. Keep the OVERTURE file for an exact replay.");
   }
   if ((plan.events || []).length) {
     warnings.push(`${plan.events.length} scenario event${plan.events.length === 1 ? " is" : "s are"} saved in the OVERTURE build but excluded from the protection import log.`);
@@ -172,7 +171,8 @@ function renderHour(acts, entry, ctx) {
   // `enter` (mana / daily flags / peasants), falling back to the row itself for old traces.
   const en = entry.enter || entry;
   const lines = [];
-  let manaLeft = en.mana || 0; // self-spells are mana-gated (skipped if short)
+  let manaLeft = en.mana || 0; // fallback for traces without cast results
+  let castIndex = 0;
   let allSeen = 0; // invest-all actions consumed from the row echo, in order
   let claimedPlat = !!en.dailyPlatinum, claimedLand = !!en.dailyLand;
   let discountedLand = en.discountedLand ?? entry.discountedLand ?? 0;
@@ -196,8 +196,12 @@ function renderHour(acts, entry, ctx) {
     }
     flush();
     if (a.type === "spell") {
-      const cost = (c.spell || {})[a.spell] || 0;
-      if (cost <= manaLeft) { manaLeft -= cost; lines.push(`Your wizards successfully cast ${spellName(a.spell)} at a cost of ${ig(cost)} mana.`); }
+      const cast = entry.spellCasts?.[castIndex++];
+      const cost = cast ? cast.charged : (c.spell || {})[a.spell];
+      if (cost > 0 && (cast || cost <= manaLeft)) {
+        manaLeft -= cost;
+        lines.push(`Your wizards successfully cast ${spellName(a.spell)} at a cost of ${ig(cost)} mana.`);
+      }
     } else if (a.type === "claim_platinum") {
       if (!claimedPlat) { claimedPlat = true; lines.push(`You have been awarded with ${ig((en.peasants || 0) * 4)} platinum.`); }
     } else if (a.type === "claim_land") {
@@ -269,7 +273,7 @@ function renderMerged(p, c, ctx) {
     case "train": {
       if (!items.length) return null;
       const tot = {
-        platinum: 0, ore: 0, mana: 0, lumber: 0, gems: 0,
+        platinum: 0, ore: 0, mana: 0, lumber: 0, gems: 0, boats: 0,
         draftees: 0, spies: 0, wizards: 0,
       };
       const list = items.map(([slot, n]) => {
@@ -283,6 +287,7 @@ function renderMerged(p, c, ctx) {
       let cost = `${ig(tot.platinum)} platinum, ${ig(tot.ore)} ore`;
       if (tot.mana) cost += `, ${ig(tot.mana)} mana`;
       if (tot.lumber) cost += `, ${ig(tot.lumber)} lumber`;
+      if (tot.boats) cost += `, ${ig(tot.boats)} boats`;
       if (tot.gems) cost += `, ${ig(tot.gems)} gems`;
       cost += `, ${ig(tot.draftees)} draftees, ${ig(tot.spies)} spies, and ${ig(tot.wizards)} wizards`;
       return `Training of ${list} begun at a cost of ${cost}.`;

@@ -29,7 +29,6 @@ pub const FOOD_CONSUMPTION_PER_CAPITA: f64 = 0.25;
 pub const FOOD_DECAY: f64 = 0.01;
 pub const LUMBER_DECAY: f64 = 0.01;
 pub const MANA_DECAY: f64 = 0.02;
-pub const PLAT_PRODUCTION_MAX_BONUS: f64 = 0.50; // +50% cap
 
 // --- housing (PopulationCalculator) ---
 pub const HOUSING_HOME: i64 = 30;
@@ -109,7 +108,7 @@ pub fn advanced_start() -> DominionState {
         prestige: 250,
         morale: 100,
         draft_rate: 90,
-        wizard_strength: 100,
+        wizard_strength: 100.0,
         highest_land_achieved: 350,
         protection_type: "advanced".to_string(),
         protection_ticks: ADVANCED_TICKS,
@@ -160,7 +159,7 @@ pub fn quick_start() -> DominionState {
         prestige: 250,
         morale: 100,
         draft_rate: 90,
-        wizard_strength: 100,
+        wizard_strength: 100.0,
         highest_land_achieved: 560,
         protection_type: "quick".to_string(),
         protection_ticks: QUICK_TICKS,

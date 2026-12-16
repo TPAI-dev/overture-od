@@ -17,7 +17,7 @@
         {
             "name": "Zombie",
             "cost": {
-                "platinum": 215,
+                "platinum": 275,
                 "mana": 25
             },
             "power": {
@@ -25,18 +25,19 @@
                 "defense": 0
             },
             "perks": {
-                "casualties": 20
+                "casualties": 20,
+                "upgrade_casualties": "4,25"
             }
         },
         {
             "name": "Necromancer",
             "cost": {
-                "platinum": 750,
+                "platinum": 300,
                 "mana": 10
             },
             "power": {
                 "offense": 0,
-                "defense": 4
+                "defense": 3
             }
         },
         {
@@ -53,14 +54,14 @@
         {
             "name": "Abomination",
             "cost": {
-                "platinum": 700
+                "platinum": 860
             },
             "power": {
                 "offense": 4,
                 "defense": 3
             },
             "perks": {
-                "immortal_from_pairing": "2,1"
+                "casualties_offense_range": -75
             }
         }
     ]

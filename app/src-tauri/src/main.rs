@@ -13,6 +13,8 @@
 #![recursion_limit = "256"]
 
 mod excel_export;
+mod hero_editor;
+
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -21,28 +23,8 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Map, Value};
 use tauri::Manager; // path resolver (app.path()) for the per-user storage dir
 
-use engine::rounding::round_int;
 use engine::state::DominionState;
 use engine::{calc, combat, config, data, plan, scenario_event};
-
-// ---------------------------------------------------------------------------
-// app plan  ->  engine Scenario
-// ---------------------------------------------------------------------------
-
-/// The race's home land type (what `explore`/`claim_land` produce). Data-driven;
-/// falls back to plain for a race that has not declared one.
-fn home_land_type(race: &str) -> String {
-    data::get()
-        .races
-        .get(race)
-        .map(|r| r.home_land_type.clone())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "plain".to_string())
-}
-
-// `reshape_action` + `build_scenario` now live in engine::plan
-// (scenario_value_from_overture_plan / reshape_overture_action) so the desktop
-// importer and the headless replay path build byte-identical scenarios.
 
 // ---------------------------------------------------------------------------
 // engine DominionState  ->  app row JSON
@@ -61,7 +43,7 @@ fn incoming_land(s: &DominionState) -> i64 {
 
 fn incoming_land_by_type(s: &DominionState) -> Value {
     let mut out = Map::new();
-    for land in LAND_TYPES {
+    for land in plan::KNOWN_LAND {
         let resource = format!("land_{land}");
         let amount = s
             .queue
@@ -122,125 +104,14 @@ fn trained_raw(s: &DominionState, exclude_strike: bool) -> f64 {
         + calc::pairing_defense_bonus(s)
 }
 
-/// (name, count) for all 19 buildings — single source for the maps below.
-fn buildings_list(s: &DominionState) -> [(&'static str, i64); 19] {
-    [
-        ("home", s.building_home),
-        ("alchemy", s.building_alchemy),
-        ("farm", s.building_farm),
-        ("smithy", s.building_smithy),
-        ("masonry", s.building_masonry),
-        ("tower", s.building_tower),
-        ("temple", s.building_temple),
-        ("guard_tower", s.building_guard_tower),
-        ("ore_mine", s.building_ore_mine),
-        ("lumberyard", s.building_lumberyard),
-        ("wizard_guild", s.building_wizard_guild),
-        ("gryphon_nest", s.building_gryphon_nest),
-        ("diamond_mine", s.building_diamond_mine),
-        ("school", s.building_school),
-        ("forest_haven", s.building_forest_haven),
-        ("factory", s.building_factory),
-        ("shrine", s.building_shrine),
-        ("barracks", s.building_barracks),
-        ("dock", s.building_dock),
-    ]
-}
-
-fn buildings_json(s: &DominionState) -> Value {
-    let mut m = Map::new();
-    for (name, count) in buildings_list(s) {
-        m.insert(name.to_string(), json!(count));
-    }
-    Value::Object(m)
-}
-
-/// Land type a building must sit on (current canonical map).
-fn building_land(b: &str) -> &'static str {
-    match b {
-        "tower" | "wizard_guild" | "temple" => "swamp",
-        "ore_mine" | "gryphon_nest" => "mountain",
-        "guard_tower" | "factory" | "shrine" | "barracks" => "hill",
-        "lumberyard" | "forest_haven" => "forest",
-        "diamond_mine" | "school" => "cavern",
-        "dock" => "water",
-        _ => "plain",
-    }
-}
-
-fn building_land_for_home(b: &str, home: &str) -> String {
-    if b == "home" {
-        home.to_string()
-    } else {
-        building_land(b).to_string()
-    }
-}
-
-const LAND_TYPES: [&str; 7] = [
-    "plain", "swamp", "hill", "mountain", "forest", "cavern", "water",
-];
-
-fn land_of(s: &DominionState, t: &str) -> i64 {
-    match t {
-        "plain" => s.land_plain,
-        "swamp" => s.land_swamp,
-        "hill" => s.land_hill,
-        "mountain" => s.land_mountain,
-        "forest" => s.land_forest,
-        "cavern" => s.land_cavern,
-        "water" => s.land_water,
-        _ => 0,
-    }
-}
-
-/// The opening build places any building free + instant, but `plan::run` leaves the
-/// engine's land all home-type (it never rezones for the opening). So we reconstruct
-/// a constant per-type land offset — each opening building's acre is moved off the
-/// home type onto its own land type — so the per-type land display + the editor's
-/// build/rezone availability stay consistent with the auto-zoned model. The engine's
-/// production / growth / defense are land-type-agnostic, so they're already correct.
-fn opening_land_offset(_plan_in: &Value, _home: &str) -> HashMap<String, i64> {
-    // No offset. The engine's apply_starting_buildings already places opening buildings
-    // on their real land types (temple→swamp, ore_mine→mountain, …), so plan::run returns
-    // correct per-type land. Adding an offset on top double-counts — it would show negative
-    // plain and inflated swamp/hill/mountain in landBy/freeLandByType (and mis-gate the
-    // editor's builds/rezones). land_recon therefore reads the engine land directly.
-    HashMap::new()
-}
-
-fn land_recon(s: &DominionState, t: &str, off: &HashMap<String, i64>) -> i64 {
-    land_of(s, t) + off.get(t).copied().unwrap_or(0)
-}
-
-/// Barren (buildable) land per type = land − built − constructing, the budget the
-/// editor uses to block over-construction / over-rezoning.
-fn free_land_by_type(s: &DominionState, off: &HashMap<String, i64>) -> Value {
-    let mut m = Map::new();
-    let home = home_land_type(&s.race);
-    for t in LAND_TYPES {
-        let built: i64 = buildings_list(s)
-            .iter()
-            .filter(|(n, _)| building_land_for_home(n, &home) == t)
-            .map(|(_, c)| c)
-            .sum();
-        let constructing: i64 = s
-            .queue
-            .iter()
-            .filter(|q| q.source == "construction")
-            .filter(|q| {
-                building_land_for_home(
-                    q.resource.strip_prefix("building_").unwrap_or(&q.resource),
-                    &home,
-                ) == t
-            })
-            .map(|q| q.amount)
-            .sum();
-        m.insert(
-            t.to_string(),
-            json!(land_recon(s, t, off) - built - constructing),
-        );
-    }
-    Value::Object(m)
+/// Use the same building and land keys as the replay engine, including
+/// disabled buildings inherited from earlier rulesets.
+fn by_key(keys: &[&str], count: impl Fn(&str) -> i64) -> Value {
+    Value::Object(
+        keys.iter()
+            .map(|&k| (k.to_owned(), json!(count(k))))
+            .collect(),
+    )
 }
 
 /// Exact per-unit action costs at this state — the engine's own calculators. The row is
@@ -249,8 +120,7 @@ fn free_land_by_type(s: &DominionState, off: &HashMap<String, i64>) -> Value {
 /// NEW action the editor prices off them is the next one in line, applied after everything
 /// already queued this hour, so Σ(count × unit_cost) ≤ the remaining wallet is exact even
 /// across a same-tick claim → rezone → build chain.
-fn costs_json(s: &DominionState, round_day: i64) -> Value {
-    let land = s.total_land() as f64;
+fn costs_json(s: &DominionState) -> Value {
     // Exact training inputs for race units and common ops units. Every key is a
     // wallet/military pool, so the editor can gate Arcane Infusion's draftee
     // Archmages and ordinary spy/wizard upgrades without recreating the rules.
@@ -277,7 +147,8 @@ fn costs_json(s: &DominionState, round_day: i64) -> Value {
         "exploreDraftee": calc::explore_draftee_cost(s),
         "constructPlat": calc::construct_platinum_cost(s),
         "constructLumber": calc::construct_lumber_cost(s),
-        "constructDiscountMultiplier": calc::discounted_land_multiplier(round_day),
+        // Fraction of the normal price paid on discounted (conquered) acres.
+        "constructDiscountMultiplier": calc::discounted_land_multiplier(s.round_day),
         "rezonePlat": calc::rezone_platinum_cost(s),
         "techCost": calc::tech_cost(s),
         "train": {
@@ -286,7 +157,7 @@ fn costs_json(s: &DominionState, round_day: i64) -> Value {
             "spies": train("spies"), "assassins": train("assassins"),
             "wizards": train("wizards"), "archmages": train("archmages"),
         },
-        "spell": spell_costs(&s.race, land, s.protection_finished),
+        "spell": spell_costs(s),
     })
 }
 
@@ -298,23 +169,18 @@ fn ruleset_json() -> Value {
         "sourceTag": ruleset.source_tag,
         "sourceCommit": ruleset.source_commit,
         "productionOverrides": ruleset.production_overrides,
-        "roundPerks": ruleset.round_perks,
+        "roundPerks": ruleset.overture_round_perks,
     })
 }
 
-/// Mana cost of every self-spell THIS race can cast AT THIS ROW (data-driven: common spells +
-/// the race's racial self-spells; mana = round(cost_mana × land)). Castability is context-aware
-/// on the row's `protection_finished`, so an `invalid_protection` racial spell (Undead-rework's
-/// Death and Decay, Dark-Elf's Spellwright's Calling) is absent during protection and present
-/// post-OOP — which is exactly what gates the editor's Magic tab per-hour.
-fn spell_costs(race: &str, land: f64, protection_finished: bool) -> Value {
-    let mut m = Map::new();
-    for (key, sp) in &data::get().spells {
-        if data::spell_castable_in_context(key, race, protection_finished) {
-            m.insert(key.clone(), json!(round_int(sp.cost_mana * land)));
+fn spell_costs(s: &DominionState) -> Value {
+    let mut costs = Map::new();
+    for key in data::get().spells.keys() {
+        if data::spell_castable_in_context(key, &s.race, s.protection_finished) {
+            costs.insert(key.clone(), json!(engine::spell::mana_cost(s, key)));
         }
     }
-    Value::Object(m)
+    Value::Object(costs)
 }
 
 /// Capped ratio-of-land buildings: how many more fit before the bonus saturates.
@@ -332,6 +198,7 @@ fn caps_json(s: &DominionState) -> Value {
         "factory": entry(s.building_factory, calc::factory_cap_count(s),
             Some(calc::factory_reduction(s) * 100.0), Some(config::FACTORY_DISCOUNT_MAX * 100.0)),
         "school": entry(s.building_school, calc::school_cap_count(s), None, None),
+        "shipyard": entry(calc::producing_shipyards(s), calc::shipyard_cap_count(s), None, None),
         "gryphon_nest": entry(s.building_gryphon_nest, calc::gryphon_nest_cap_count(s),
             Some(calc::gryphon_nest_bonus(s) * 100.0), Some(config::GRYPHON_NEST_OP_MAX * 100.0)),
     })
@@ -355,8 +222,7 @@ fn employment_json(s: &DominionState) -> Value {
 }
 
 /// Current castle-improvement state plus the exact race/tech investment
-/// multipliers for each normal resource. Heroes and wonders are outside
-/// OVERTURE's simulation scope, so mana is intentionally not offered here.
+/// multipliers for each resource offered in the investment editor.
 fn improvements_json(s: &DominionState) -> Value {
     let row = |key: &str, points: i64, bonus: f64, secondary: Option<f64>| {
         json!({
@@ -388,14 +254,15 @@ fn improvements_json(s: &DominionState) -> Value {
 
 /// Map one engine state to the app's per-hour row (field names match `mock.js`,
 /// so the engine and the preview mock are interchangeable behind `bridge.js`).
-fn row_json(
-    s: &DominionState,
-    hour: i64,
-    round_day: i64,
-    actions: Value,
-    off: &HashMap<String, i64>,
-    exclude_strike: bool,
-) -> Value {
+fn row_json(s: &DominionState, hour: i64, actions: Value, exclude_strike: bool) -> Value {
+    // Balances describe this instant. Rates use the same arrivals as the upcoming tick.
+    let projected;
+    let production = if hour > 0 && s.queue.iter().any(|q| q.hours == 1) {
+        projected = engine::tick::post_arrival_state(s);
+        &projected
+    } else {
+        s
+    };
     let mult = calc::defensive_power_multiplier(s) * calc::morale_multiplier(s);
     let traw = trained_raw(s, exclude_strike);
     // Offensive power (target-less base), symmetric with the trained-DP fields.
@@ -407,17 +274,15 @@ fn row_json(
         .filter(|sp| sp.duration > 0)
         .map(|sp| json!({ "key": sp.key, "dur": sp.duration }))
         .collect();
+    let unit_needs_boat = (1..=4)
+        .map(|slot| calc::unit_need_boat(s, slot))
+        .collect::<Vec<_>>();
     json!({
         "hour": hour,
-        "roundDay": round_day,
+        "roundDay": s.round_day,
         "rem": 48 - hour,
         "land": s.total_land(),
-        "landBy": {
-            "plain": land_recon(s, "plain", off), "swamp": land_recon(s, "swamp", off),
-            "hill": land_recon(s, "hill", off), "mountain": land_recon(s, "mountain", off),
-            "forest": land_recon(s, "forest", off), "cavern": land_recon(s, "cavern", off),
-            "water": land_recon(s, "water", off),
-        },
+        "landBy": by_key(&plan::KNOWN_LAND, |t| calc::land_by_type(s, t)),
         "incoming": incoming_land(s),
         "incomingByType": incoming_land_by_type(s),
         "peasants": s.peasants,
@@ -434,15 +299,31 @@ fn row_json(
         "mana": s.resource_mana,
         "gems": s.resource_gems,
         "boats": s.resource_boats,
+        "warships": s.resource_warships,
+        "treasureShips": s.resource_treasure_ships,
+        "inRoyalOrEliteGuard": s.in_royal_or_elite_guard,
+        "boatsProtected": calc::boats_protected(production),
+        "unprotectedBoats": calc::unprotected_boats(production),
+        "smugglingIncome": calc::smuggling_income(production),
+        "warshipsPerHr": calc::warship_production(production),
+        "treasureShipsPerHr": calc::treasure_ship_production(production),
+        "hero": (!s.hero_class.is_empty()).then(|| json!({
+            "class": s.hero_class,
+            "level": calc::hero_level(s),
+            "experience": s.hero_experience,
+            "skills": s.hero_skills,
+            "upgrades": s.hero_upgrades,
+            "availableRenown": engine::hero::available_renown(s),
+        })),
         "boatCapacity": calc::boat_capacity(s),
-        "platPerHr": calc::platinum_production(s),
-        "foodNet": calc::food_net_change(s),
-        "lumberPerHr": calc::lumber_production(s),
-        "manaPerHr": calc::mana_production(s),
-        "orePerHr": calc::ore_production(s),
-        "gemPerHr": calc::gem_production(s),
-        "techPerHr": calc::tech_production(s),
-        "boatsPerHr": calc::boat_production(s),
+        "platPerHr": calc::platinum_production(production),
+        "foodNet": calc::food_net_change(production),
+        "lumberPerHr": calc::lumber_production(production),
+        "manaPerHr": calc::mana_production(production),
+        "orePerHr": calc::ore_production(production),
+        "gemPerHr": calc::gem_production(production),
+        "techPerHr": calc::tech_production(production),
+        "boatsPerHr": calc::boat_production(production),
         "trainedRaw": traw,
         "trainedModded": traw * mult,
         "mult": mult,
@@ -451,23 +332,28 @@ fn row_json(
         "opMult": op_mult,
         "unitStrike": (1..=4).map(|slot| calc::unit_is_strike_role(s, slot)).collect::<Vec<_>>(),
         "unitOffense": (1..=4).map(|slot| calc::unit_offense_modified(s, slot)).collect::<Vec<_>>(),
-        "unitNeedBoat": (1..=4).map(|slot| calc::unit_need_boat(s, slot)).collect::<Vec<_>>(),
+        "unitNeedBoat": unit_needs_boat,
+        "unitNeedsBoat": unit_needs_boat,
         "unitReturnHours": (1..=4).map(|slot| combat::unit_return_hours(s, slot)).collect::<Vec<_>>(),
         "morale": s.morale,
         "prestige": s.prestige,
-        "discountedLand": s.discounted_land,
         "tech": s.resource_tech,
         "barren": calc::total_barren_land(s),
-        "freeLandByType": free_land_by_type(s, off),
+        "discountedLand": s.discounted_land,
+        // Preserve negative balances so overbuilding flags the affected terrain.
+        "freeLandByType": by_key(&plan::KNOWN_LAND, |t|
+            calc::land_by_type(s, t) - calc::built_on(s, t) - calc::constructing_on(s, t)),
         "dailyPlatinum": s.daily_platinum,
         "dailyLand": s.daily_land,
         "draftRate": s.draft_rate,
         "techs": s.techs.clone(),
-        "costs": costs_json(s, round_day),
+        "costs": costs_json(s),
         "caps": caps_json(s),
         "employment": employment_json(s),
         "improvements": improvements_json(s),
-        "buildings": buildings_json(s),
+        "buildings": by_key(&plan::KNOWN_BUILDINGS, |b| calc::building_by_type(s, b)),
+        "constructibleBuildings": plan::KNOWN_BUILDINGS.into_iter()
+            .filter(|b| plan::can_construct(s, b)).collect::<Vec<_>>(),
         "military": {
             "u1": s.military_unit1, "u2": s.military_unit2,
             "u3": s.military_unit3, "u4": s.military_unit4,
@@ -475,15 +361,29 @@ fn row_json(
             "spies": s.military_spies, "assassins": s.military_assassins,
             "wizards": s.military_wizards, "archmages": s.military_archmages,
         },
-        "unitNeedsBoat": [
-            calc::unit_need_boat(s, 1), calc::unit_need_boat(s, 2),
-            calc::unit_need_boat(s, 3), calc::unit_need_boat(s, 4),
-        ],
         "away": away_json(s),
         "spells": spells,
         "actions": actions,
         "events": [],
     })
+}
+
+// Record the actual charge in action order. A later land claim or consumed
+// Amplify can change the price before the editor sees the completed row.
+fn replay_action(state: &mut DominionState, action: &Value, casts: &mut Vec<Value>) {
+    let mana = state.resource_mana;
+    plan::apply_action(state, action);
+    if action["type"] == "spell" {
+        if let Some(key) = action["spell"].as_str() {
+            let charged = mana - state.resource_mana;
+            let cost = if charged > 0 {
+                charged
+            } else {
+                engine::spell::mana_cost(state, key)
+            };
+            casts.push(json!({"spell":key, "mana":mana, "cost":cost, "charged":charged}));
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -513,14 +413,8 @@ fn simulate(plan: Value) -> Result<Value, String> {
         serde_json::from_value(scenario_v).map_err(|e| format!("scenario build failed: {e}"))?;
     let events = plan::scenario_events_from_overture_plan(&plan)?;
 
-    // Reject malformed opening builds at the import boundary: unknown building keys,
-    // negative counts, or a total exceeding starting land (which would mint acres).
-    // The engine also drops unknown keys defensively, but failing visibly here keeps a
-    // corrupt/hand-edited save from silently simulating a different dominion.
-    let start_land = calc::total_land(&plan::start_state(&sc));
-    if let Some(err) = plan::opening_build_error(&sc.opening_build, start_land) {
-        return Err(err);
-    }
+    // run_with_events validates openings and allows blank drafts in the editor.
+    let draft = sc.opening_build.values().all(|&n| n == 0);
     // Reject illegal per-hour / OOP actions (negative or non-integer counts, unknown
     // buildings/land/race) — the action-stream companion to the opening check above. A
     // hand-edited import with a negative count would otherwise mint resources and corrupt
@@ -537,11 +431,12 @@ fn simulate(plan: Value) -> Result<Value, String> {
     // states[BASE + H-1] (hour 0 and hour 1 both enter from building_phase_done = states[BASE]).
     // At the OOP boundary the engine inserts ONE extra snapshot (post-protection + the OOP cast,
     // e.g. Ares) — the headline OOP state, shown as row P+1 (hour 49) — so rows at/after OOP carry
-    // a +1 offset (states[BASE + H]). Post-OOP hours (P+2..) continue the economy and apply
-    // explicit scenario events after same-hour actions. The displayed ROW is then the entering state with hour H's INSTANT
+    // a +1 offset (states[BASE + H]). Post-OOP hours (P+2..) are the economy continuing past OOP
+    // with explicit scenario events applied after same-hour actions. The displayed ROW is then the entering state with hour H's INSTANT
     // actions replayed on top (A_H) — see the row loop below — so instant effects land in their
     // own tick; only production defers to row H+1.
-    let states = plan::run_with_events(&sc, &events)?;
+    let guard_from = plan::guard_schedule(&plan)?;
+    let states = plan::run_with_guard(&sc, &events, guard_from)?;
     if states.len() < 3 {
         return Err("engine produced too few states".into());
     }
@@ -574,11 +469,9 @@ fn simulate(plan: Value) -> Result<Value, String> {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let off = opening_land_offset(&plan, &home_land_type(&race));
 
     let mut rows = Vec::with_capacity(last_hour + 1);
     for h in 0..=last_hour {
-        let round_day = plan::round_day_for_hour(sc.days_late, h as i64);
         // Row H shows the dominion DURING hour H *after its instant actions* (A_H). states[idx]
         // is the entering wallet E_H (pre-action); we clone it and replay hour H's actions
         // through the engine's own apply_action, so the row reflects this tick's INSTANT effects
@@ -592,8 +485,8 @@ fn simulate(plan: Value) -> Result<Value, String> {
         // the pre-tick point run() itself skips; plan.rs/golden are untouched.)
         let entering = &states[state_idx(h)];
         let mut disp = entering.clone();
-        // An empty hour still crosses round-day perk boundaries.
-        disp.round_day = round_day;
+        disp.round_day = sc.round_day_for_hour(h as i64);
+        disp.in_royal_or_elite_guard = plan::guard_active(guard_from, h as i64);
         // Engine-shaped actions for hour H (already reshaped in build_scenario): protection hours
         // are sc.ticks[h-1]; the OOP hour (P+1) and post-OOP hours are sc.post_oop_ticks[h-P-1].
         let acts_h: &[Value] = if h == 0 {
@@ -607,10 +500,27 @@ fn simulate(plan: Value) -> Result<Value, String> {
                 .unwrap_or(&[])
         };
         // Capture each invest-all action's resolved amount (the resource's stock at its exact
-        // point in the hour's action order) so the row echo below reports real numbers in place
-        // of the plan's placeholder zeros.
+        // point in the hour's action order) so the row echo below can report real numbers in
+        // place of the plan's placeholder zeros. The display replay sees the same entering
+        // state and action order as the authoritative run, so the resolution is identical.
         let mut all_invests: Vec<i64> = Vec::new();
+        let mut casts = Vec::new();
+        // The entering OOP snapshot already includes the boundary actions.
+        // Replay them on the preceding snapshot only to collect their receipts.
+        if h == prot + 1 && !sc.oop_actions.is_empty() {
+            let mut boundary = states[BASE + prot].clone();
+            boundary.protection_finished = true;
+            boundary.round_day = entering.round_day;
+            boundary.in_royal_or_elite_guard = disp.in_royal_or_elite_guard;
+            for action in &sc.oop_actions {
+                replay_action(&mut boundary, action, &mut casts);
+            }
+        }
+        let mut hunt_sent = None;
         for a in acts_h {
+            if a["type"] == "treasure_hunt" {
+                hunt_sent = Some(engine::treasure::estimate(&disp));
+            }
             if a["type"].as_str() == Some("improve") && a["all"].as_bool() == Some(true) {
                 let stock = match a["resource"].as_str().unwrap_or("") {
                     "platinum" => disp.resource_platinum,
@@ -621,8 +531,23 @@ fn simulate(plan: Value) -> Result<Value, String> {
                 };
                 all_invests.push(stock.max(0));
             }
-            plan::apply_action_at_round_day(&mut disp, a, round_day);
+            replay_action(&mut disp, a, &mut casts);
         }
+        // Hunts are actions. Even a same-hour invasion runs after this preview.
+        let hunt = (calc::round_toggle(&disp, "treasure_hunts", None)
+            && h as i64 >= scenario_event::FIRST_EVENT_HOUR)
+            .then(|| {
+                let at_sea = disp.queue.iter().find(|q| {
+                    q.source == "expedition" && q.resource == "resource_ships" && q.amount > 0
+                });
+                json!({
+                    "canSend": engine::treasure::can_send(&disp),
+                    "day": disp.round_day,
+                    "returnHour": at_sea.map(|q| h as i64 + q.hours),
+                    "estimate": hunt_sent.unwrap_or_else(|| engine::treasure::estimate(&disp)),
+                })
+            });
+        let hero_options = hero_editor::options(&disp);
         let event_outcomes = if h as i64 >= scenario_event::FIRST_EVENT_HOUR {
             scenario_event::apply_events_for_hour(&mut disp, &events, h as i64)?
         } else {
@@ -636,7 +561,7 @@ fn simulate(plan: Value) -> Result<Value, String> {
             json!([])
         };
         // Patch invest-all echoes with their resolved amounts (matched in order among the hour's
-        // invest-all actions).
+        // invest-all actions; the engine-shaped list reshapes 1:1 from these app-shaped actions).
         if !all_invests.is_empty() {
             if let Some(list) = actions.as_array_mut() {
                 let mut k = 0usize;
@@ -656,12 +581,13 @@ fn simulate(plan: Value) -> Result<Value, String> {
                 }
             }
         }
-        let mut row = row_json(&disp, h as i64, round_day, actions, &off, exclude_strike);
-        // The log exporter re-derives each hour's actions from the ENTERING wallet (E_H) — it
-        // gates self-spells on the entering mana and skips already-claimed dailies — so it needs
-        // the pre-action mana / daily-claim flags / peasants that the A_H display state no longer
-        // carries. Everything else (ledger, inspector, charts, editor wallet, feasibility) reads
-        // the A_H row directly.
+        let mut row = row_json(&disp, h as i64, actions, exclude_strike);
+        row["heroOptions"] = hero_options;
+        row["spellCasts"] = Value::Array(casts);
+        if let Some(hunt) = hunt {
+            row["treasureHunt"] = hunt;
+        }
+        // Claims and legacy export calculations use the entering wallet.
         if let Some(obj) = row.as_object_mut() {
             obj.insert(
                 "events".into(),
@@ -693,15 +619,9 @@ fn simulate(plan: Value) -> Result<Value, String> {
         states.len() - 1
     };
     let mut oop_state = states[oop_idx].clone();
-    oop_state.round_day = plan::round_day_for_hour(sc.days_late, oop_hour as i64);
-    let last = row_json(
-        &oop_state,
-        oop_hour as i64,
-        plan::round_day_for_hour(sc.days_late, oop_hour as i64),
-        json!([]),
-        &off,
-        exclude_strike,
-    );
+    oop_state.round_day = sc.round_day_for_hour(oop_hour as i64);
+    oop_state.in_royal_or_elite_guard = plan::guard_active(guard_from, oop_hour as i64);
+    let last = row_json(&oop_state, oop_hour as i64, json!([]), exclude_strike);
     let tmod = last
         .get("trainedModded")
         .and_then(Value::as_f64)
@@ -709,16 +629,14 @@ fn simulate(plan: Value) -> Result<Value, String> {
     let land = last.get("land").and_then(Value::as_i64).unwrap_or(0);
     let incoming = last.get("incoming").and_then(Value::as_i64).unwrap_or(0);
     let committed = land + incoming;
-    // The explicit trained-DP target is the app's sole defensive threshold — at
-    // protection land sizes it dominates the in-game leave-gate (10·land−3250), so
-    // surfacing the gate is noise. The engine keeps `min_defense` (golden-validated)
-    // for attacker/full-round sims; it is simply not used here. (See CLAUDE.md.)
-    let feasible = tmod >= dp_target;
+    // The badge checks the chosen DP target separately from the leave gate.
+    let feasible = !draft && tmod >= dp_target;
 
     let mut final_obj = last.as_object().cloned().unwrap();
     final_obj.insert("race".into(), json!(race));
     final_obj.insert("committed".into(), json!(committed));
     final_obj.insert("feasible".into(), json!(feasible));
+    final_obj.insert("draftOpening".into(), json!(draft));
     final_obj.insert("dpTarget".into(), json!(dp_target));
     final_obj.insert("dpExcludeStrike".into(), json!(exclude_strike));
     final_obj.insert("targetShort".into(), json!((dp_target - tmod).max(0.0)));
@@ -731,7 +649,8 @@ fn simulate(plan: Value) -> Result<Value, String> {
 }
 
 /// Preview one draft event against the exact state at its hour without mutating
-/// the stored plan. Reusing an existing id replaces that event in the temporary copy.
+/// the stored plan. If the draft reuses an existing id, that event is replaced
+/// in the temporary copy so editing remains previewable.
 #[tauri::command]
 fn preview_event(mut plan: Value, mut event: Value) -> Result<Value, String> {
     let id = event
@@ -833,9 +752,11 @@ fn races() -> Vec<String> {
 /// names/DP/base cost, the tech tree, and the building→land map. Pulled straight
 /// from the engine's data layer.
 #[tauri::command]
-fn meta(race: String) -> Value {
+fn meta(race: String, round_perks: Option<Vec<data::RoundPerk>>) -> Value {
     let d = data::get();
-    let return_state = config::start_state("advanced", 0, &race);
+    let mut return_state = config::start_state("advanced", 0, &race);
+    return_state.round_perks =
+        Some(round_perks.unwrap_or_else(|| d.ruleset.overture_round_perks.clone()));
     let units: Vec<Value> = d
         .races
         .get(&race)
@@ -868,33 +789,12 @@ fn meta(race: String) -> Value {
         .map(|(k, t)| json!({ "key": k, "name": t.name, "x": t.x, "y": t.y, "perks": t.perks, "requires": t.requires }))
         .collect();
     techs.sort_by(|a, b| a["key"].as_str().cmp(&b["key"].as_str()));
-    // Current live buildable set (BuildingHelper::getBuildingTypes). forest_haven is
-    // commented out in the source → dead code → excluded. The app offers only what the
-    // current round actually allows. (Keep this list in sync with the live ruleset.)
-    let home = home_land_type(&race);
-    let building_land: Map<String, Value> = [
-        "home",
-        "alchemy",
-        "farm",
-        "smithy",
-        "masonry",
-        "tower",
-        "temple",
-        "guard_tower",
-        "ore_mine",
-        "lumberyard",
-        "wizard_guild",
-        "gryphon_nest",
-        "diamond_mine",
-        "school",
-        "factory",
-        "shrine",
-        "barracks",
-        "dock",
-    ]
-    .iter()
-    .map(|b| (b.to_string(), json!(building_land_for_home(b, &home))))
-    .collect();
+    let home = calc::race_home_land_type(&race);
+    // Ownership and queued construction still occupy terrain after a perk expires.
+    let building_land: Map<String, Value> = plan::KNOWN_BUILDINGS
+        .into_iter()
+        .map(|b| (b.to_owned(), json!(calc::building_land_type(&race, b))))
+        .collect();
     // Self-spells THIS race can cast (common + racial), data-driven. We list the full
     // out-of-protection set (`spell_castable_in_context(.., true)`) so the Magic tab knows the
     // names/costs of `invalid_protection` racial spells (Undead-rework's Death and Decay,
@@ -931,6 +831,7 @@ fn meta(race: String) -> Value {
     json!({
         "units": units, "techs": techs, "buildingLand": building_land,
         "homeLand": home, "spells": spells, "resources": resources,
+        "heroes": hero_editor::metadata(),
         "boatCapacity": calc::boat_capacity(&return_state),
         "ruleset": ruleset_json(),
     })
@@ -957,7 +858,13 @@ fn spell_effect_desc(perks: &HashMap<String, f64>) -> String {
     };
     let mut parts: Vec<String> = Vec::new();
     for (p, v) in perks {
-        if let Some(name) = label(p) {
+        if p == "auto_rezone_water_to_home" {
+            parts.push(format!("{v}% of captured water becomes home land"));
+        } else if p == "alchemy_improvement_forges_raw" {
+            parts.push(format!("+{v} forge points per alchemy per hour"));
+        } else if p == "faster_return" {
+            parts.push(format!("{v}h faster return"));
+        } else if let Some(name) = label(p) {
             let sign = if *v >= 0.0 { "+" } else { "" };
             parts.push(format!("{sign}{}% {name}", v));
         }
@@ -1243,9 +1150,6 @@ fn export_excel(app: tauri::AppHandle, plan: Value) -> Result<Value, String> {
     }))
 }
 
-/// Which optional features this build includes. Lets the frontend hide UI for absent commands
-/// (e.g. the SWARM tab) instead of invoking a command that isn't registered. Always present.
-
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -1272,6 +1176,232 @@ mod round_perk_tests {
     use super::*;
 
     #[test]
+    fn spell_receipts_include_refused_recasts_and_oop_actions_in_order() {
+        let mut hours = vec![json!([]); 49];
+        let cast = json!({"type":"spell", "spell":"midas_touch"});
+        hours[0] = json!([cast]);
+        hours[19] = json!([cast, cast]);
+        hours[48] = json!([cast]);
+        let out = simulate(json!({
+            "race":"human", "opening":{"tower":120, "home":230},
+            "hours":hours, "oopActions":[cast]
+        }))
+        .unwrap();
+        let rows = &out["rows"];
+        assert_eq!(rows[1]["spellCasts"][0]["charged"], 0);
+        for hour in [20, 49] {
+            let casts = rows[hour]["spellCasts"].as_array().unwrap();
+            assert_eq!(casts.len(), 2);
+            assert_eq!(casts[0]["charged"], 875);
+            assert_eq!(casts[1]["charged"], 0);
+            assert!(casts[1]["mana"].as_i64().unwrap() >= 875);
+        }
+    }
+
+    #[test]
+    fn pirates_default_applies_to_fresh_plans_and_shows_earning_boats() {
+        let mut plan = json!({
+            "race": "human",
+            "opening": {"dock": 20, "factory": 20, "farm": 85},
+            "hours": vec![json!([]); 100]
+        });
+        let trace = simulate(plan.clone()).unwrap();
+        let rows = &trace["rows"];
+        let picker = rows[0]["constructibleBuildings"].as_array().unwrap();
+        assert!(!picker.contains(&json!("gryphon_nest")));
+        assert!(!picker.contains(&json!("forest_haven")));
+        let mut invalid = plan.clone();
+        invalid["roundPerks"] = json!([{"key":"enable_building","value":"forest_haven"}]);
+        assert!(simulate(invalid).unwrap_err().contains("unavailable"));
+        assert!(picker.contains(&json!("shipyard")));
+        assert_eq!(rows[0]["caps"]["shipyard"]["capCount"], 70);
+        assert_eq!(rows[49]["treasureShips"], 20.0);
+        assert_eq!(rows[96]["smugglingIncome"], 0.0);
+        assert_eq!(rows[97]["boats"], 96.0);
+        assert_eq!(rows[97]["unprotectedBoats"], 48.0);
+        assert_eq!(rows[97]["smugglingIncome"], 144.0);
+        let income = |r: &Value| r["platPerHr"].as_i64().unwrap();
+        let wallet = |r: &Value| r["platinum"].as_i64().unwrap();
+        assert_eq!(wallet(&rows[98]) - wallet(&rows[97]), income(&rows[97]));
+
+        plan["guardFromHour"] = json!(97);
+        let guarded = simulate(plan.clone()).unwrap();
+        let g = &guarded["rows"];
+        assert_eq!(g[96]["inRoyalOrEliteGuard"], false);
+        assert_eq!(g[97]["inRoyalOrEliteGuard"], true);
+        assert_eq!(g[97]["smugglingIncome"], 0.0);
+        assert!(income(&g[97]) < income(&rows[97]) - 144);
+        assert_eq!(wallet(&g[98]) - wallet(&g[97]), income(&g[97]));
+
+        plan["opening"]["gryphon_nest"] = json!(10);
+        assert!(simulate(plan.clone()).unwrap_err().contains("gryphon_nest"));
+        plan["roundPerks"] = json!([]);
+        let legacy = simulate(plan).unwrap();
+        assert_eq!(legacy["rows"][1]["buildings"]["gryphon_nest"], 10);
+        assert_eq!(legacy["rows"][49]["treasureShips"], 0.0);
+    }
+
+    #[test]
+    fn hourly_income_uses_docks_on_their_completion_tick() {
+        let mut plan = json!({
+            "race": "human", "opening": {"farm": 120, "dock": 20},
+            "hours": vec![json!([]); 112]
+        });
+        plan["hours"][96] = json!([{"type":"construct","building":"dock","n":10}]);
+        let trace = simulate(plan).unwrap();
+        let rows = &trace["rows"];
+        assert_eq!(rows[107]["boatsPerHr"], 1.0);
+        assert_eq!(rows[108]["boatsPerHr"], 1.5);
+        assert_eq!(rows[108]["boatsProtected"], 72);
+        assert_eq!(
+            rows[109]["platinum"].as_i64().unwrap() - rows[108]["platinum"].as_i64().unwrap(),
+            rows[108]["platPerHr"].as_i64().unwrap()
+        );
+    }
+
+    #[test]
+    fn seasonal_buildings_share_terrain_and_production_with_replay() {
+        let defaults = meta("merfolk".into(), None);
+        assert_eq!(defaults["buildingLand"]["shrine"], "water");
+        assert_eq!(defaults["buildingLand"]["shipyard"], "water");
+        assert!(!races().iter().any(|race| race == "pirate"));
+        let mut plan = json!({
+            "race": "merfolk",
+            "opening": {"shrine": 15, "factory": 20, "shipyard": 5},
+            "hours": [[{"type":"construct","building":"shipyard","n":3}], []]
+        });
+        plan["roundPerks"] = json!([]);
+        assert!(simulate(plan.clone()).unwrap_err().contains("shipyard"));
+        plan.as_object_mut().unwrap().remove("roundPerks");
+        let rows = simulate(plan).unwrap()["rows"].clone();
+        assert!(rows[0]["constructibleBuildings"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("shipyard")));
+        assert_eq!(rows[0]["buildings"]["home"], 0);
+        assert_eq!(rows[0]["freeLandByType"]["water"], 310);
+        assert_eq!(rows[1]["freeLandByType"]["water"], 307);
+        assert_eq!(rows[1]["buildings"]["shipyard"], 5);
+        assert_eq!(rows[2]["warships"], 0.2);
+        assert_eq!(rows[2]["treasureShips"], 0.5);
+    }
+
+    #[test]
+    fn building_picker_tracks_replay_across_perk_boundaries() {
+        let mut plan = json!({
+            "race": "merfolk",
+            "opening": {"farm": 100},
+            "roundPerks": [
+                {"key":"enable_building","value":"shipyard","fromDay":3,"untilDay":3},
+                {"key":"disable_building","value":"dock","fromDay":3,"untilDay":3}
+            ],
+            "hours": vec![json!([]); 133]
+        });
+        let order = json!([{"type":"construct","building":"shipyard","n":3}]);
+        plan["hours"][119] = order.clone();
+        let rows = simulate(plan.clone()).unwrap()["rows"].clone();
+        for (hour, available) in [
+            (0, false),
+            (96, false),
+            (97, true),
+            (120, true),
+            (121, false),
+        ] {
+            let buildings = rows[hour]["constructibleBuildings"].as_array().unwrap();
+            assert_eq!(
+                buildings.contains(&json!("shipyard")),
+                available,
+                "hour {hour}"
+            );
+            assert_eq!(
+                buildings.contains(&json!("dock")),
+                !available,
+                "hour {hour}"
+            );
+        }
+        assert_eq!(rows[121]["freeLandByType"]["water"], 247);
+        assert_eq!(rows[132]["buildings"]["shipyard"], 3);
+        assert_eq!(rows[132]["freeLandByType"]["water"], 247);
+        plan["hours"][120] = order;
+        assert!(simulate(plan).unwrap_err().contains("shipyard on day 4"));
+    }
+
+    #[test]
+    fn blank_draft_and_negative_terrain_are_visible() {
+        let blank = simulate(json!({"race":"human","opening":{},"hours":[[]]})).unwrap();
+        assert_eq!(blank["final"]["draftOpening"], true);
+        assert_eq!(blank["final"]["feasible"], false);
+        let out = simulate(json!({
+            "race":"human", "opening":{"farm":350},
+            "hours":[[{"type":"construct","building":"shrine","n":3}]]
+        }))
+        .unwrap();
+        assert_eq!(out["rows"][1]["freeLandByType"]["plain"], -3);
+        assert_eq!(out["rows"][1]["freeLandByType"]["hill"], 0);
+    }
+
+    #[test]
+    fn hero_editor_offers_only_eligible_actions_at_the_selected_hour() {
+        let out = simulate(json!({
+            "race":"human", "opening":{"farm":50},
+            "hours":[
+                [{"type":"create_hero","class":"vanguard"}],
+                [{"type":"hero_class","class":"champion"},{"type":"set_hero_xp","xp":500}],
+                [{"type":"hero_skill","key":"architect"}, {"type":"hero_upgrade","upgrade":"spyglass"}]
+            ]
+        }))
+        .unwrap();
+        assert!(out["rows"][0]["hero"].is_null());
+        assert_eq!(out["rows"][1]["hero"]["class"], "vanguard");
+        assert_eq!(out["rows"][1]["hero"]["skills"], json!({}));
+        let rows = &out["rows"];
+        assert!(rows[0]["heroOptions"]["classes"]["vanguard"].is_array());
+        assert!(rows[0]["heroOptions"]["classes"]["scion"].is_null());
+        assert_eq!(rows[1]["heroOptions"]["skills"], json!([]));
+        assert_eq!(rows[2]["heroOptions"]["class"], "champion");
+        assert!(rows[2]["heroOptions"]["skills"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("architect")));
+        assert!(rows[2]["heroOptions"]["upgrades"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("spyglass")));
+        assert_eq!(rows[3]["hero"]["skills"]["architect"], 1);
+        assert_eq!(rows[3]["hero"]["upgrades"], json!(["spyglass"]));
+        assert_eq!(rows[3]["heroOptions"]["upgrades"], json!([]));
+    }
+
+    #[test]
+    fn treasure_hunt_uses_the_departure_estimate_and_blocks_overlapping_hunts() {
+        let mut hours = vec![json!([]); 141];
+        let mut plan = json!({
+            "race":"human", "opening":{"farm":150, "factory":20},
+            "roundPerks":[{"key":"treasure_hunts","value":1}],
+            "hours":hours
+        });
+        let preview = simulate(plan.clone()).unwrap();
+        assert_eq!(preview["rows"][49]["treasureHunt"]["canSend"], false);
+        assert_eq!(preview["rows"][120]["treasureHunt"]["canSend"], false);
+        let hunt = &preview["rows"][121]["treasureHunt"];
+        assert_eq!(hunt["day"], 4);
+        assert_eq!(hunt["canSend"], true);
+        assert_eq!(hunt["estimate"]["ships"], 20);
+        assert!(hunt["estimate"]["value"].as_i64().unwrap() > 0);
+        hours[120] = json!([{"type":"treasure_hunt"}]);
+        plan["hours"] = json!(hours);
+        let out = simulate(plan.clone()).unwrap();
+        let rows = &out["rows"];
+        assert_eq!(rows[121]["treasureShips"], 0.0);
+        assert_eq!(rows[121]["treasureHunt"]["estimate"], hunt["estimate"]);
+        assert_eq!(rows[122]["treasureHunt"]["returnHour"], 133);
+        assert_eq!(rows[132]["treasureHunt"]["canSend"], false);
+        assert_eq!(rows[133]["treasureHunt"]["canSend"], true);
+        plan["hours"][131] = json!([{"type":"treasure_hunt"}]);
+        assert!(simulate(plan).unwrap_err().contains("treasure hunt"));
+    }
+
+    #[test]
     fn late_start_rows_and_investments_follow_round_perk_day_boundaries() {
         let mut hours = vec![json!([]); 48];
         hours[25] = json!([
@@ -1280,6 +1410,10 @@ mod round_perk_tests {
         let out = simulate(json!({
             "race": "human",
             "daysLate": 17,
+            "roundPerks": [
+                {"key":"invest_bonus","value":10,"alignment":"good","untilDay":18},
+                {"key":"invest_bonus","value":5,"alignment":"good","fromDay":19,"untilDay":33}
+            ],
             "opening": { "home": 200, "farm": 150 },
             "hours": hours
         }))
@@ -1301,7 +1435,7 @@ mod round_perk_tests {
     }
 
     #[test]
-    fn normal_protection_does_not_apply_live_round_perks() {
+    fn normal_protection_uses_pirates_rules_without_investment_bonus() {
         let out = simulate(json!({
             "race": "human",
             "opening": { "home": 200, "farm": 150 },
@@ -1312,8 +1446,9 @@ mod round_perk_tests {
             out["rows"][1]["improvements"]["keep"]["multipliers"]["platinum"],
             1.0
         );
-        assert_eq!(out["ruleset"]["round"], 52);
-        assert_eq!(out["ruleset"]["roundPerks"].as_array().unwrap().len(), 3);
+        assert_eq!(out["ruleset"]["round"], 53);
+        assert_eq!(out["ruleset"]["sourceTag"], "1.53.0");
+        assert_eq!(out["ruleset"]["roundPerks"].as_array().unwrap().len(), 4);
     }
 }
 
@@ -1346,7 +1481,7 @@ mod dp_exclude_strike_tests {
         assert_eq!(trained_raw(&troll, false), 300.0 + 70.0 + 70.0);
         assert_eq!(trained_raw(&troll, true), 300.0 + 70.0);
 
-        let row = row_json(&gob, 49, 1, json!([]), &HashMap::new(), true);
+        let row = row_json(&gob, 49, json!([]), true);
         assert_eq!(row["unitStrike"], json!([true, false, true, true]));
         assert_eq!(row["trainedRaw"], json!(300.0));
     }
@@ -1372,20 +1507,27 @@ mod event_tests {
     #[test]
     fn invasion_event_is_isolated_and_returns_land_and_survivors_on_schedule() {
         let mut hours: Vec<Value> = (0..48).map(|_| json!([])).collect();
+        // Scalar targets are floored at the live minimum defense (max(10·land − 3250, 750)),
+        // so a 300-acre target defends with 750 effective DP no matter the declared 100. The
+        // send must field > 750 OP (125 Cavalry · 6 OP · 1.025 prestige = 768.75) while the
+        // Archers + regrown draftees hold the 40% and 5:4 rules at home. Ore is banked up
+        // front; the Cavalry train in two batches so the draftee pool never goes negative.
         hours[0] = json!([
-            { "type": "bank", "source": "resource_platinum", "target": "resource_ore", "amount": 10_000 },
-            { "type": "train", "slot": 4, "n": 50 }
+            { "type": "bank", "source": "resource_platinum", "target": "resource_ore", "amount": 35_000 },
+            { "type": "train", "slot": 2, "n": 200 }
         ]);
+        hours[12] = json!([{ "type": "train", "slot": 4, "n": 100 }]);
+        hours[30] = json!([{ "type": "train", "slot": 4, "n": 25 }]);
         let plan = json!({
             "race": "human",
             "dpTarget": 0,
-            "opening": { "home": 200, "farm": 120, "dock": 30 },
+            "opening": { "home": 100, "alchemy": 100, "farm": 120, "dock": 30 },
             "hours": hours,
             "oopActions": [],
             "events": [{
                 "type": "invasion", "id": "oop-hit", "hour": 49,
                 "targetLand": 300, "targetDp": 100,
-                "sent": [0, 0, 0, 50],
+                "sent": [0, 0, 0, 125],
                 "landByType": {
                     "plain": 2, "swamp": 2, "hill": 2, "mountain": 2,
                     "forest": 2, "cavern": 2, "water": 2
@@ -1393,11 +1535,23 @@ mod event_tests {
                 "prestige": 10
             }]
         });
-        let out = simulate(plan).expect("event simulation");
+        let out = simulate(plan.clone()).expect("event simulation");
         let rows = out["rows"].as_array().unwrap();
+        // Training is a soft action (the engine lets a short pool go negative rather than
+        // reject) — prove the batching really was draftee-funded.
+        for h in [12, 30] {
+            assert!(
+                rows[h]["draftees"].as_i64().unwrap() >= 0,
+                "draftee pool stayed funded at h{h}"
+            );
+        }
         let hit = &rows[49];
         let event = &hit["events"][0];
         assert_eq!(event["id"], "oop-hit");
+        assert_eq!(event["targetDp"], 750.0);
+        let mut undersent = plan.clone();
+        undersent["events"][0]["sent"][3] = json!(50);
+        assert!(simulate(undersent).unwrap_err().contains("750 target DP"));
         assert_eq!(event["returnHours"][3], 9);
         assert_eq!(event["landReturnHour"], 61);
         assert!(event["populationFreed"].as_i64().unwrap() > 0);
@@ -1410,12 +1564,34 @@ mod event_tests {
             "survivors remain in population while away"
         );
         assert_eq!(rows[58]["away"]["u4"], 0, "9h Cavalry have returned by H58");
-        assert_eq!(rows[61]["land"].as_i64().unwrap(), 364);
-        for land in LAND_TYPES {
-            assert!(rows[61]["landBy"][land].as_i64().unwrap() >= 2);
+        assert_eq!(
+            rows[61]["land"].as_i64().unwrap(),
+            364,
+            "all seven land types arrive at +12h"
+        );
+        for land in plan::KNOWN_LAND {
+            assert!(
+                rows[61]["landBy"][land].as_i64().unwrap() >= 2,
+                "{land} land returned"
+            );
         }
+        // The OOP headline remains the pre-event launchpad; scenario events never
+        // rewrite the protection result or its feasibility verdict.
         assert_eq!(out["final"]["land"], 350);
-        assert_eq!(out["final"]["military"]["u4"], 50);
+        assert_eq!(out["final"]["military"]["u4"], 125);
+
+        // The editor sends a replacement draft for an existing event. Only
+        // the temporary row should spend the warships and gain their offense.
+        let mut seasonal = plan;
+        seasonal["roundPerks"] = json!([{"key":"enable_building", "value":"shipyard"}]);
+        seasonal["opening"]["farm"] = json!(115);
+        seasonal["opening"]["shipyard"] = json!(5);
+        let mut draft = seasonal["events"][0].clone();
+        draft["warships"] = json!(5);
+        let preview = preview_event(seasonal, draft).unwrap();
+        assert_eq!(preview["outcome"]["warshipsSent"], 5);
+        assert!(preview["outcome"]["op"].as_f64().unwrap() > event["op"].as_f64().unwrap());
+        assert_eq!(preview["row"]["warships"], 0.0);
     }
 
     #[test]
@@ -1423,20 +1599,23 @@ mod event_tests {
         let event = scenario_event::ScenarioEvent::Invasion {
             id: "unsafe-hit".to_string(),
             hour: 49,
-            target_land: 800,
+            target_land: 500,
             target_dp: 100.0,
             sent: [1_000, 0, 0, 0],
+            warships: 0,
             land_by_type: HashMap::new(),
             prestige: 0,
             casualties_override: None,
         };
-        let mut state = DominionState::default();
-        state.race = "human".to_string();
-        state.land_plain = 1_000;
-        state.military_unit1 = 1_000;
-        state.military_unit4 = 300;
-        state.resource_boats = 100.0;
-        state.morale = 100;
+        let mut state = DominionState {
+            race: "human".to_string(),
+            land_plain: 1_000,
+            military_unit1: 1_000,
+            military_unit4: 300,
+            resource_boats: 100.0,
+            morale: 100,
+            ..DominionState::default()
+        };
         let before = state.clone();
         assert!(scenario_event::apply_event(&mut state, &event)
             .unwrap_err()

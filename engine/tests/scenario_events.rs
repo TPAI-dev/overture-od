@@ -21,6 +21,10 @@ fn invasion_state() -> DominionState {
 #[test]
 fn invasion_queues_typed_land_and_slot_specific_returns() {
     let mut state = invasion_state();
+    state.military_draftees = 6_750;
+    state.military_unit1 = 600;
+    state.military_unit4 = 600;
+    state.resource_boats = 40.0;
     let before_population = calc::population(&state);
     let event: scenario_event::ScenarioEvent = serde_json::from_value(serde_json::json!({
         "type": "invasion",
@@ -28,7 +32,7 @@ fn invasion_queues_typed_land_and_slot_specific_returns() {
         "hour": 49,
         "targetLand": 800,
         "targetDp": 1_000,
-        "sent": [300, 0, 0, 300],
+        "sent": [600, 0, 0, 600],
         "landByType": {
             "plain": 10, "swamp": 10, "hill": 10, "mountain": 10,
             "forest": 10, "cavern": 10, "water": 10
@@ -39,16 +43,17 @@ fn invasion_queues_typed_land_and_slot_specific_returns() {
     .unwrap();
 
     let outcome = scenario_event::apply_event(&mut state, &event).unwrap();
+    assert_eq!(outcome.target_dp, 4_750.0);
     assert_eq!(outcome.return_hours, [12, 12, 12, 9]);
     assert_eq!(outcome.casualties, [10, 0, 0, 20]);
-    assert_eq!(outcome.survivors, [290, 0, 0, 280]);
+    assert_eq!(outcome.survivors, [590, 0, 0, 580]);
     assert_eq!(outcome.land_return_hour, Some(61));
     assert_eq!(outcome.prestige_return_hour, Some(61));
     assert_eq!(outcome.population_freed, 30);
     assert_eq!(calc::population(&state), before_population - 30);
     assert_eq!(
         scenario_event::returning_invasion_units(&state),
-        [290, 0, 0, 280]
+        [590, 0, 0, 580]
     );
     assert_eq!(state.military_unit1, 0);
     assert_eq!(state.military_unit4, 0);
@@ -66,7 +71,7 @@ fn invasion_queues_typed_land_and_slot_specific_returns() {
     for _ in 0..9 {
         state = tick::tick(&state);
     }
-    assert_eq!(state.military_unit4, 280, "9h Cavalry survivors returned");
+    assert_eq!(state.military_unit4, 580, "9h Cavalry survivors returned");
     assert_eq!(
         state.military_unit1, 0,
         "12h Spearman survivors are still away"
@@ -76,13 +81,13 @@ fn invasion_queues_typed_land_and_slot_specific_returns() {
     for _ in 0..3 {
         state = tick::tick(&state);
     }
-    assert_eq!(state.military_unit1, 290);
+    assert_eq!(state.military_unit1, 590);
     assert_eq!(state.total_land(), 1_070);
     assert_eq!(state.land_plain, 1_010);
     assert_eq!(state.land_water, 10);
     assert_eq!(state.prestige, 290);
     assert_eq!(state.discounted_land, 70);
-    assert_eq!(state.resource_boats, 20.0);
+    assert_eq!(state.resource_boats, 40.0);
 }
 
 #[test]
@@ -143,6 +148,7 @@ fn casualty_calculation_uses_active_spells_and_researched_techs() {
 fn invalid_manual_casualties_cannot_mint_or_overkill_troops() {
     let mut state = invasion_state();
     let event = scenario_event::ScenarioEvent::Invasion {
+        warships: 0,
         id: "bad".to_string(),
         hour: 49,
         target_land: 800,
@@ -222,6 +228,7 @@ fn invasion_enforces_live_morale_and_home_force_rules_without_mutating_state() {
     let mut low_morale = invasion_state();
     low_morale.morale = 79;
     let event = scenario_event::ScenarioEvent::Invasion {
+        warships: 0,
         id: "illegal-hit".to_string(),
         hour: 49,
         target_land: 800,
@@ -240,9 +247,11 @@ fn invasion_enforces_live_morale_and_home_force_rules_without_mutating_state() {
     let mut exposed_home = invasion_state();
     // Keep the land floor below the army's actual DP so this isolates the
     // percentage rule rather than passing through min-defense clamping.
+    exposed_home.round_day = 2;
     exposed_home.land_plain = 350;
     exposed_home.military_draftees = 0;
     let exposed_event = scenario_event::ScenarioEvent::Invasion {
+        warships: 0,
         id: "exposed-home".to_string(),
         hour: 49,
         target_land: 300,
@@ -265,9 +274,10 @@ fn invasion_enforces_live_morale_and_home_force_rules_without_mutating_state() {
     excess_offense.military_unit1 = 1_000;
     excess_offense.resource_boats = 100.0;
     let ceiling_event = scenario_event::ScenarioEvent::Invasion {
+        warships: 0,
         id: "excess-offense".to_string(),
         hour: 49,
-        target_land: 800,
+        target_land: 525,
         target_dp: 100.0,
         sent: [1_000, 0, 0, 0],
         land_by_type: HashMap::new(),
@@ -313,4 +323,157 @@ fn overture_adapter_extends_only_for_the_event_return_window() {
         12,
         "an invasion replay includes the +12 land-arrival row"
     );
+}
+
+#[test]
+fn day_one_defense_applies_only_when_sending_defensive_power() {
+    let mut state = invasion_state();
+    state.round_day = 1;
+    state.land_plain = 600;
+    state.military_unit4 = 200;
+    state.military_draftees = 2_749;
+    let event = |sent: [i64; 4]| {
+        serde_json::from_value(serde_json::json!({
+            "type":"invasion", "id":"opening", "hour":49, "targetLand":400, "targetDp":800,
+            "sent":sent
+        }))
+        .unwrap()
+    };
+    let cavalry = event([0, 0, 0, 200]);
+    let before = state.clone();
+    let error = scenario_event::apply_event(&mut state, &cavalry).unwrap_err();
+    assert!(error.contains("minimum defense"));
+    assert_eq!(state, before);
+
+    // A pure offense send is exempt, and a force leaving exactly the minimum is legal.
+    state.military_unit4 = 0;
+    scenario_event::apply_event(&mut state, &event([300, 0, 0, 0])).unwrap();
+    state = before.clone();
+    state.military_draftees += 1;
+    scenario_event::apply_event(&mut state, &cavalry).unwrap();
+    state = before;
+    state.round_day = 2;
+    scenario_event::apply_event(&mut state, &cavalry).unwrap();
+}
+
+#[test]
+fn warships_reduce_the_garou_needed_to_break_the_target() {
+    let mut state = invasion_state();
+    state.race = "lycanthrope".into();
+    state.land_plain = 900;
+    state.prestige = 0;
+    state.morale = 90;
+    state.military_draftees = 7_000;
+    state.military_unit4 = 1_100;
+    state.resource_boats = 40.0;
+    state.resource_warships = 90.0;
+    for (ships, expected) in [(0, 45), (90, 37)] {
+        let event = serde_json::from_value(serde_json::json!({
+            "type":"invasion", "id":"garou", "hour":49, "targetLand":900, "targetDp":6000,
+            "sent":[0,0,0,1100], "warships":ships
+        }))
+        .unwrap();
+        let outcome = scenario_event::apply_event(&mut state.clone(), &event).unwrap();
+        // 1,000 Garou at 6 OP, or 834 at 7.2 OP. Each 22 converts one Werewolf.
+        assert_eq!(outcome.converted, [0, 0, expected, 0]);
+    }
+}
+
+#[test]
+fn invasion_research_uses_defender_losses_and_arrives_with_the_slowest_survivor() {
+    let mut state = invasion_state();
+    state.round_day = 1;
+    state.military_draftees = 6_750;
+    state.military_unit4 = 1_200;
+    state.resource_boats = 41.0;
+    state.hero_upgrades.push("scribes_journal".into());
+
+    // At parity the defender loses 60 acres. Scribe's Journal adds 10% to 300.
+    // Smaller hits use the 250 minimum with a half award at 60% and none below it.
+    for (land, points) in [(1_000, 330), (750, 275), (600, 138), (599, 0)] {
+        let event = serde_json::from_value(serde_json::json!({
+            "type":"invasion","id":"research","hour":49,"targetLand":land,"targetDp":1000,
+            "sent":[1,0,0,1200],"casualtiesOverride":[1,0,0,0],"landByType":{"plain":120}
+        }))
+        .unwrap();
+        let mut s = state.clone();
+        let outcome = scenario_event::apply_event(&mut s, &event).unwrap();
+        assert_eq!(outcome.research_points, points);
+        assert_eq!(outcome.research_return_hour, (points > 0).then_some(58));
+        for _ in 0..8 {
+            s = tick::tick(&s);
+        }
+        assert_eq!(s.resource_tech, 0);
+        assert_eq!(tick::post_arrival_state(&s).resource_tech, points);
+        s = tick::tick(&s);
+        assert_eq!(s.resource_tech, points);
+        assert_eq!(s.total_land(), 1_000);
+        for _ in 0..3 {
+            s = tick::tick(&s);
+        }
+        assert_eq!(s.resource_tech, points);
+    }
+}
+
+#[test]
+fn warships_change_the_break_then_retire_with_cargo() {
+    let mut s = invasion_state();
+    s.resource_warships = 100.75;
+    s.spells.push(ActiveSpell {
+        key: "low_tide".into(),
+        duration: 5,
+    });
+    let event = |warships: i64| {
+        serde_json::from_value(serde_json::json!({
+            "type":"invasion", "id":"fleet", "hour":49, "targetLand":420, "targetDp":1000,
+            "sent":[300,0,0,0], "warships":warships, "landByType":{"water":11}
+        }))
+        .unwrap()
+    };
+    let before = s.clone();
+    for ships in [0, -1, 101] {
+        assert!(scenario_event::apply_event(&mut s, &event(ships)).is_err());
+        assert_eq!(s, before);
+    }
+    let out = scenario_event::apply_event(&mut s, &event(100)).unwrap();
+    assert_eq!(out.land_by_type["plain"], 9);
+    assert_eq!(out.land_by_type["water"], 2);
+    assert_eq!(s.resource_warships, 0.75);
+    for _ in 0..11 {
+        s = tick::tick(&s);
+    }
+    assert_eq!(s.resource_gems, 0);
+    s = tick::tick(&s);
+    assert_eq!(
+        (s.resource_gems, s.resource_ore, s.resource_lumber),
+        (6000, 3000, 2475)
+    );
+    assert_eq!(s.resource_warships, 0.75);
+    assert!(s.queue.is_empty());
+}
+
+#[test]
+fn round_toggles_override_opening_and_later_construction() {
+    use engine::plan;
+    let mut sc: plan::Scenario = serde_json::from_value(serde_json::json!({
+        "race":"merfolk","protectionType":"advanced",
+        "openingBuild":{"shipyard":20,"shrine":15,"farm":50},
+        "roundPerks":[{"key":"enable_building","value":"shipyard","untilDay":1}],
+        "ticks":[]
+    }))
+    .unwrap();
+    let mut s = plan::run_with_events(&sc, &[]).unwrap().pop().unwrap();
+    assert_eq!(calc::barren_by_type(&s, "water"), 265);
+    s.round_day = 2;
+    assert!(!plan::can_construct(&s, "shipyard"));
+    sc.round_perks.as_mut().unwrap().push(
+        serde_json::from_value(serde_json::json!({"key":"disable_building","value":"shipyard"}))
+            .unwrap(),
+    );
+    assert!(plan::run_with_events(&sc, &[]).is_err());
+    sc.opening_build.remove("shipyard");
+    sc.ticks.push(vec![
+        serde_json::json!({"type":"construct","data":{"building_shipyard":3}}),
+    ]);
+    assert!(plan::run_with_events(&sc, &[]).is_err());
 }

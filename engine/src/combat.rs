@@ -5,8 +5,23 @@
 
 use crate::calc;
 use crate::config::*;
-use crate::rounding::round_int;
+use crate::rounding::{rceil, round_int};
 use crate::state::DominionState;
+
+pub const LAND_TYPE_KEYS: [&str; 7] = [
+    "plain", "mountain", "swamp", "cavern", "forest", "hill", "water",
+];
+
+/// Per-type land result from InvadeActionService::handleLandGrabs.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub struct InvasionLandBreakdown {
+    pub defender_loses: [i64; 7],
+    pub attacker_gains: [i64; 7],
+    pub total_lost: i64,
+    pub total_gained: i64,
+    pub auto_rezone_type: Option<String>,
+    pub auto_rezone_percent: f64,
+}
 
 /// Reduction applied to a DEFENDER's DP multiplier by THIS dominion's temples when it
 /// attacks: `min(1.35% × temples/land, 27%)` (MilitaryCalculator::getTempleReduction;
@@ -68,6 +83,14 @@ pub fn defensive_power_with_temples(target: &DominionState, attacker: &DominionS
 /// omits (so it equals `offensive_power` for races without that perk). Assumes the whole
 /// army is sent; the per-unit pairing/land/building/prestige perks already fold in.
 pub fn offensive_power_combat(attacker: &DominionState, target: &DominionState) -> f64 {
+    offensive_power_with_warships(attacker, target, 0)
+}
+
+pub fn offensive_power_with_warships(
+    attacker: &DominionState,
+    target: &DominionState,
+    warships: i64,
+) -> f64 {
     let land_ratio = calc::total_land(target) as f64 / calc::total_land(attacker).max(1) as f64;
     let raw: f64 = (1..=4)
         .map(|slot| {
@@ -77,7 +100,12 @@ pub fn offensive_power_combat(attacker: &DominionState, target: &DominionState) 
         })
         .sum::<f64>()
         + calc::pairing_offense_bonus(attacker);
-    raw * calc::offensive_power_multiplier(attacker) * calc::morale_multiplier(attacker)
+    raw * invasion_offense_multiplier(attacker, warships) * calc::morale_multiplier(attacker)
+}
+
+// Conversions share the invasion multiplier, but only combat power includes morale.
+fn invasion_offense_multiplier(attacker: &DominionState, warships: i64) -> f64 {
+    calc::offensive_power_multiplier(attacker) + calc::warship_offense_bonus(attacker, warships)
 }
 
 /// Acres the target loses on a successful hit (MilitaryCalculator::getLandLost, no war):
@@ -103,6 +131,163 @@ pub fn land_gained(attacker_land: i64, target_land: i64) -> i64 {
     conquered + crate::rounding::round_int(conquered as f64 * LAND_GEN_RATIO)
 }
 
+// InvadeActionService::handleResearchPoints uses defender losses before generated land.
+const INVASION_TECH_CHANGE_BASE: i64 = 250;
+
+pub fn invasion_research_points_no_war(
+    attacker: &DominionState,
+    target_land: i64,
+    success: bool,
+    repeat_invasion: bool,
+) -> i64 {
+    if !success || repeat_invasion {
+        return 0;
+    }
+
+    let attacker_land = calc::total_land(attacker);
+    let range_pct = dominion_range(attacker_land, target_land);
+    let range_multiplier = if range_pct < 60.0 {
+        0.0
+    } else if range_pct < 75.0 {
+        0.5
+    } else {
+        1.0
+    };
+    if range_multiplier == 0.0 {
+        return 0;
+    }
+
+    let base = (5 * land_lost(attacker_land, target_land)).max(INVASION_TECH_CHANGE_BASE);
+    let perk_multiplier = 1.0
+        + calc::race_perk(attacker, "tech_production") / 100.0
+        + calc::race_perk(attacker, "tech_production_invasion") / 100.0
+        + calc::round_perk_multiplier(attacker, "tech_production")
+        + calc::hero_upgrade_multiplier(attacker, "tech_production_invasion");
+    round_int(base as f64 * range_multiplier * perk_multiplier)
+}
+
+fn land_by_type(s: &DominionState) -> [i64; 7] {
+    [
+        s.land_plain,
+        s.land_mountain,
+        s.land_swamp,
+        s.land_cavern,
+        s.land_forest,
+        s.land_hill,
+        s.land_water,
+    ]
+}
+
+/// Distribute the defender's total conquered acres across its land types exactly like
+/// LandCalculator::getLandLostByLandType: largest land type first, `rceil(type × ratio)`, with
+/// the final type clamped to the remaining total. Stable sorting preserves LandHelper order on ties.
+pub fn land_lost_by_type(target: &DominionState, total_lost: i64) -> [i64; 7] {
+    let land = land_by_type(target);
+    let total = land.iter().sum::<i64>().max(1);
+    let mut remaining = total_lost.clamp(0, total);
+    let ratio = remaining as f64 / total as f64;
+    let mut order: Vec<(usize, i64)> = land.iter().copied().enumerate().collect();
+    order.sort_by(|a, b| b.1.cmp(&a.1));
+    let mut lost = [0i64; 7];
+    for (idx, amount) in order {
+        if remaining == 0 {
+            break;
+        }
+        let n = rceil(amount as f64 * ratio).clamp(0, remaining);
+        if n > 0 {
+            lost[idx] = n;
+            remaining -= n;
+        }
+    }
+    lost
+}
+
+/// Apply Low Tide before racial spells. PHP sorts the land losses by target acreage
+/// and keeps that insertion order to break equal fractional remainders.
+pub fn rezone_gains(
+    attacker: &DominionState,
+    gains: &mut [i64; 7],
+    order: [usize; 7],
+) -> Option<(usize, &'static str, f64)> {
+    let home = calc::race_home_land_type(&attacker.race);
+    let low = calc::spell_perk(attacker, "auto_rezone_water_to_home");
+    let tide = low > 0.0 && home != "water";
+    let mut last = None;
+    if tide {
+        let dst = LAND_TYPE_KEYS.iter().position(|&t| t == home)?;
+        rezone_share(gains, &[6], dst, low);
+        last = Some((dst, home, low));
+    }
+    for (dst, key) in [(4, "auto_rezone_forest"), (6, "auto_rezone_water")] {
+        let pct = calc::spell_perk(attacker, key);
+        if pct > 0.0 {
+            let sources: Vec<_> = order
+                .into_iter()
+                .filter(|&i| i != dst && (!tide || i != 6))
+                .collect();
+            rezone_share(gains, &sources, dst, pct);
+            return Some((dst, LAND_TYPE_KEYS[dst], pct));
+        }
+    }
+    last
+}
+
+fn rezone_share(gains: &mut [i64; 7], sources: &[usize], dst: usize, pct: f64) {
+    let mut remainders = Vec::new();
+    let mut exact = 0.0;
+    let mut moved = 0;
+    for &i in sources {
+        let share = gains[i] as f64 * (pct / 100.0);
+        exact += share;
+        let n = crate::rounding::rfloor(share);
+        gains[i] -= n;
+        moved += n;
+        remainders.push((i, share - n as f64));
+    }
+    let total = round_int(crate::rounding::php_round(exact, 10));
+    remainders.sort_by(|a, b| b.1.total_cmp(&a.1));
+    for (i, _) in remainders.into_iter().take((total - moved).max(0) as usize) {
+        gains[i] -= 1;
+    }
+    gains[dst] += total;
+}
+
+/// Full non-destructive land result for a successful invasion, including generated land and the
+/// active attacker's Erosion/Verdant Bloom auto-rezone. `repeat_invasion` suppresses ordinary
+/// generated land, matching the live service's repeat flag.
+pub fn invasion_land_breakdown(
+    attacker: &DominionState,
+    target: &DominionState,
+    repeat_invasion: bool,
+) -> InvasionLandBreakdown {
+    let attacker_land = calc::total_land(attacker);
+    let target_land = calc::total_land(target);
+    let total_lost = land_lost(attacker_land, target_land);
+    let defender_loses = land_lost_by_type(target, total_lost);
+
+    let mut attacker_gains = defender_loses.map(|acres| {
+        acres
+            + if repeat_invasion {
+                0
+            } else {
+                round_int(acres as f64 * LAND_GEN_RATIO)
+            }
+    });
+    let target_terrain = land_by_type(target);
+    let mut order = [0, 1, 2, 3, 4, 5, 6];
+    order.sort_by_key(|&i| std::cmp::Reverse(target_terrain[i]));
+    let auto = rezone_gains(attacker, &mut attacker_gains, order);
+
+    InvasionLandBreakdown {
+        defender_loses,
+        total_lost: defender_loses.iter().sum(),
+        total_gained: attacker_gains.iter().sum(),
+        attacker_gains,
+        auto_rezone_type: auto.map(|(_, name, _)| name.to_string()),
+        auto_rezone_percent: auto.map(|(_, _, pct)| pct).unwrap_or(0.0),
+    }
+}
+
 /// Does `attacker` (sending all its offensive units) break `target`? OP > DP-with-temples.
 pub fn invasion_successful(attacker: &DominionState, target: &DominionState) -> bool {
     offensive_power_combat(attacker, target) > defensive_power_with_temples(target, attacker)
@@ -121,7 +306,7 @@ pub fn is_overwhelmed(attacker: &DominionState, target: &DominionState) -> bool 
 
 // ----------------------------------------------------------------------------
 // Prestige & morale (PrestigeCalculator / InvadeActionService). Base case: no
-// hero/wonder/war perks; morale-scaled gain.
+// wonder or war perks. Morale affects the gain.
 // ----------------------------------------------------------------------------
 
 /// Attacker prestige GAINED on a successful 75–119-range hit (PrestigeCalculator::
@@ -135,7 +320,12 @@ pub fn prestige_gain(attacker: &DominionState, target: &DominionState) -> i64 {
     let mult = 1.0 - (100 - attacker.morale) as f64 / 100.0
         + (calc::race_perk(attacker, "prestige_gains") + calc::tp(attacker, "prestige_gains"))
             / 100.0;
-    round_int(raw * mult)
+    let privateer = if target.race == "pirate" {
+        calc::hero_perk_multiplier(attacker, "prestige_gains_vs_pirate")
+    } else {
+        0.0
+    };
+    round_int(raw * (mult + privateer))
 }
 
 /// Target prestige LOST on a successful hit (5% of its prestige, capped at the
@@ -167,7 +357,7 @@ pub fn prestige_penalty(
 // ----------------------------------------------------------------------------
 // Casualties (InvadeActionService::handleOffensive/DefensiveCasualties).
 // Unit perks plus active spell and researched-tech modifiers are modeled here.
-// OVERTURE scenario events intentionally exclude wonders and heroes.
+// Hero skills also modify the casualty multiplier.
 // ----------------------------------------------------------------------------
 
 /// Dominion-wide casualty multiplier from active spells and researched techs.
@@ -179,11 +369,10 @@ fn non_unit_casualty_multiplier(s: &DominionState, offensive: bool) -> f64 {
     } else {
         "casualties_defense"
     };
-    let perk_points = calc::spell_perk(s, "casualties")
-        + calc::spell_perk(s, direction)
-        + calc::tp(s, "casualties")
-        + calc::tp(s, direction);
-    let reduction = -perk_points / 100.0;
+    let tech_points = calc::tp(s, "casualties") + calc::tp(s, direction);
+    let perk_points =
+        calc::spell_perk(s, "casualties") + calc::spell_perk(s, direction) + tech_points;
+    let reduction = -perk_points / 100.0 - calc::hero_perk_multiplier(s, "casualties");
     1.0 - reduction.min(0.8)
 }
 
@@ -433,6 +622,17 @@ pub fn conversions_given(
     op: f64,
     dp: f64,
 ) -> [i64; 4] {
+    conversions_given_with_warships(attacker, target, units, op, dp, 0)
+}
+
+pub(crate) fn conversions_given_with_warships(
+    attacker: &DominionState,
+    target: &DominionState,
+    units: [i64; 4],
+    op: f64,
+    dp: f64,
+    warships: i64,
+) -> [i64; 4] {
     let mut converted = [0i64; 4];
     if op <= dp {
         return converted;
@@ -451,7 +651,7 @@ pub fn conversions_given(
     } else {
         1.0
     };
-    let off_mod = calc::offensive_power_multiplier(attacker); // getOffensivePowerMultiplier (no morale)
+    let off_mod = invasion_offense_multiplier(attacker, warships);
     let mut target_dp = dp;
 
     // (sentSlot, convertIntoSlot, base_offense_power, conversionRate), highest rate first.
@@ -468,7 +668,7 @@ pub fn conversions_given(
             }
             let convert_slot: usize = p[0].trim().parse().unwrap_or(0);
             let divisor: f64 = p[1].trim().parse().unwrap_or(0.0);
-            if convert_slot < 1 || convert_slot > 4 || divisor == 0.0 {
+            if !(1..=4).contains(&convert_slot) || divisor == 0.0 {
                 continue;
             }
             converters.push((
@@ -573,6 +773,46 @@ pub fn conversion_upgrades(
     delta
 }
 
+/// Units created from the attacker's own casualties on a successful hit
+/// (InvadeActionService::handleConversions "Special case for Upgrades"):
+/// `upgrade_casualties: "slot,pct"` returns `rfloor(lost * pct / 100)` units of
+/// `slot` with the army. PHP applies it inside the conversion-race gate and with
+/// a 75% range minimum.
+pub fn casualty_upgrades(
+    attacker: &DominionState,
+    units_lost: [i64; 4],
+    range_pct: f64,
+) -> [i64; 4] {
+    let mut gained = [0i64; 4];
+    if !matches!(
+        attacker.race.as_str(),
+        "lycanthrope" | "undead" | "vampire" | "dark-elf-rework" | "undead-rework"
+    ) {
+        return gained;
+    }
+    for slot in 1..=4 {
+        if range_pct < 75.0 || units_lost[slot - 1] <= 0 {
+            continue;
+        }
+        if let Some(serde_json::Value::String(spec)) =
+            calc::unit_perk(attacker, slot, "upgrade_casualties")
+        {
+            let p: Vec<&str> = spec.split(',').collect();
+            if p.len() < 2 {
+                continue;
+            }
+            let to_slot: usize = p[0].trim().parse().unwrap_or(0);
+            let pct: f64 = p[1].trim().parse().unwrap_or(0.0);
+            if !(1..=4).contains(&to_slot) || pct == 0.0 {
+                continue;
+            }
+            gained[to_slot - 1] +=
+                crate::rounding::rfloor(units_lost[slot - 1] as f64 * pct / 100.0);
+        }
+    }
+    gained
+}
+
 // ----------------------------------------------------------------------------
 // Return timing (InvasionService). OVERTURE does not model the Portals wonder,
 // so only each unit's data-driven `faster_return` perk applies.
@@ -580,22 +820,30 @@ pub fn conversion_upgrades(
 
 /// Hours slot `slot`'s units take to return from a hit: 12 minus the unit perk.
 pub fn unit_return_hours(s: &DominionState, slot: usize) -> i64 {
-    12 - calc::unit_perk_scalar(s, slot, "faster_return") as i64
+    warship_return_hours(s) - calc::unit_perk_scalar(s, slot, "faster_return") as i64
+}
+
+pub fn warship_return_hours(s: &DominionState) -> i64 {
+    (12 - calc::spell_perk(s, "faster_return") as i64).max(1)
 }
 
 /// Slowest return among slots actually sent; defaults to 12 for an empty send.
 pub fn slowest_unit_return_hours(s: &DominionState, sent: [i64; 4]) -> i64 {
-    let slowest = (1..=4)
+    (1..=4)
         .filter(|slot| sent[*slot - 1] > 0)
         .map(|slot| unit_return_hours(s, slot))
         .max()
-        .unwrap_or(12);
-    slowest
+        .unwrap_or(12)
 }
 
 /// Conquered/generated land always returns in 12 hours; unit perks do not alter it.
 pub fn resource_return_hours() -> i64 {
     12
+}
+
+pub fn invasion_morale_cost(attacker: &DominionState, range_pct: f64) -> i64 {
+    morale_cost(range_pct)
+        + crate::data::hero_upgrade_perk(&attacker.hero_upgrades, "invasion_morale") as i64
 }
 
 /// Morale the attacker loses for an invasion (InvadeActionService::handleMoraleChanges):

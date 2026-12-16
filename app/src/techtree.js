@@ -20,7 +20,7 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&l
 // engine math, which applies each perk's real semantics regardless of how we label it here.
 const FLAT_PERKS = new Set([
   "enemy_burning_duration", "boat_capacity", "boat_production", "barracks_housing",
-  "extra_barren_max_population", "mana_production_raw", "wartime_mana_production_raw",
+  "barren_population", "mana_production_raw", "wartime_mana_production_raw",
 ]);
 function perkLine(key, val) {
   const label = key.replace(/_/g, " ");

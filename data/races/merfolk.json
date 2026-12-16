@@ -11,7 +11,8 @@
     "perks": {
         "lumber_production": -15,
         "food_production": 5,
-        "offense": 7.5
+        "offense": 7.5,
+        "invest_bonus": -10
     },
     "units": [
         {

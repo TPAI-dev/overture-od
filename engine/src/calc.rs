@@ -51,6 +51,53 @@ pub fn invasion_return_queue_total(s: &DominionState) -> i64 {
         .sum()
 }
 
+pub fn built_on(s: &DominionState, land: &str) -> i64 {
+    crate::plan::KNOWN_BUILDINGS
+        .iter()
+        .filter(|b| building_land_type(&s.race, b) == land)
+        .map(|b| building_by_type(s, b))
+        .sum()
+}
+
+pub fn constructing_on(s: &DominionState, land: &str) -> i64 {
+    s.queue
+        .iter()
+        .filter(|q| q.source == "construction")
+        .filter(|q| {
+            q.resource
+                .strip_prefix("building_")
+                .map(|b| building_land_type(&s.race, b) == land)
+                .unwrap_or(false)
+        })
+        .map(|q| q.amount)
+        .sum()
+}
+
+pub fn barren_by_type(s: &DominionState, land: &str) -> i64 {
+    (land_by_type(s, land) - built_on(s, land) - constructing_on(s, land)).max(0)
+}
+
+/// Building toggles and treasure hunts apply even before the start of a round.
+pub fn round_toggle(s: &DominionState, key: &str, building: Option<&str>) -> bool {
+    let perks = s
+        .round_perks
+        .as_deref()
+        .unwrap_or_else(|| data::round_perks());
+    if perks.is_empty() {
+        return false;
+    }
+    let alignment = data::get()
+        .races
+        .get(&s.race)
+        .map_or("", |race| race.alignment.as_str());
+    perks.iter().any(|p| {
+        p.key == key
+            && p.applies(alignment, s.round_day.max(1))
+            && building
+                .is_none_or(|b| matches!(&p.value, data::PerkValue::Text(v) if v.trim() == b))
+    })
+}
+
 /// getTotalBarrenLand = total land - built buildings - constructing buildings.
 pub fn total_barren_land(s: &DominionState) -> i64 {
     total_land(s) - s.total_buildings() - construction_queue_total(s)
@@ -88,9 +135,7 @@ pub fn keep_bonus(s: &DominionState) -> f64 {
 /// Sum of the active round perks with `key` for this dominion (a percentage
 /// for the `*_production`/cost/offense/defense keys, a raw per-building amount
 /// for the `*_raw` keys). The list is the state's explicit override when set,
-/// else the embedded ruleset's perks. This public simulator wires the current
-/// round's investment and research-production channels; other perk keys need
-/// their calculator integration before a future ruleset can enable them.
+/// else the embedded ruleset's perks.
 pub fn round_perk_value(s: &DominionState, key: &str) -> f64 {
     if !(s.round_started || s.protection_finished) {
         return 0.0;
@@ -111,7 +156,7 @@ pub fn round_perk_value(s: &DominionState, key: &str) -> f64 {
     perks
         .iter()
         .filter(|p| p.key == key && p.applies(alignment, day))
-        .map(|p| p.value)
+        .map(|p| p.value.number())
         .sum()
 }
 
@@ -120,14 +165,13 @@ pub fn round_perk_multiplier(s: &DominionState, key: &str) -> f64 {
     round_perk_value(s, key) / 100.0
 }
 
-/// ImproveActionService::getInvestmentMultiplier, excluding hero/wonder terms
-/// that are not represented in this simulator state. Race and tech terms are
-/// data-driven and matter in full-round explorer continuations.
 pub fn investment_multiplier(s: &DominionState, resource: &str, improvement_type: &str) -> f64 {
     1.0 + race_perk(s, "invest_bonus") / 100.0
         + race_perk(s, &format!("invest_bonus_{resource}")) / 100.0
         + round_perk_multiplier(s, "invest_bonus")
         + tp(s, &format!("invest_bonus_{improvement_type}")) / 100.0
+        + hero_perk_multiplier(s, "invest_bonus")
+        + hero_upgrade_multiplier(s, "invest_bonus")
 }
 
 // ----------------------------------------------------------------------------
@@ -139,10 +183,107 @@ pub fn prestige_multiplier(s: &DominionState) -> f64 {
     s.prestige as f64 / 10000.0
 }
 
+pub fn daily_bounty_research() -> i64 {
+    let c = data::hero_constants();
+    c.bounty_daily_limit * c.bounty_reward_rp
+}
+
+pub fn daily_bounty_experience() -> f64 {
+    let c = data::hero_constants();
+    (c.bounty_daily_limit * c.bounty_reward_xp) as f64
+}
+
+// ----------------------------------------------------------------------------
+// Class determines XP sources. Skills determine passive bonuses.
+// ----------------------------------------------------------------------------
+
+pub fn hero_level(s: &DominionState) -> i64 {
+    if s.hero_class.is_empty() {
+        0
+    } else {
+        data::hero_level_for_xp(s.hero_experience)
+    }
+}
+
+pub fn hero_passive_shrine_bonus_for_land(shrines: f64, land: f64) -> f64 {
+    let c = data::hero_constants();
+    (c.bonus_per_shrine * (shrines.max(0.0) / land.max(1.0))).min(c.bonus_per_shrine_max / 100.0)
+}
+
+/// Shrine term of the passive hero multiplier for an exact dominion state.
+pub fn hero_shrine_bonus(s: &DominionState) -> f64 {
+    hero_passive_shrine_bonus_for_land(s.building_shrine as f64, total_land(s) as f64)
+}
+
+pub fn hero_passive_bonus_multiplier(s: &DominionState) -> f64 {
+    1.0 + hero_shrine_bonus(s) + race_perk(s, "hero_bonus") / 100.0
+}
+
+/// Shrines affect renown at level-up but never XP.
+pub fn hero_experience_multiplier(s: &DominionState) -> f64 {
+    1.0 + race_perk(s, "hero_experience") / 100.0 + round_perk_multiplier(s, "hero_experience")
+}
+
+/// All purchased skills contribute simultaneously at their full rank.
+pub fn hero_perk_multiplier(s: &DominionState, perk_type: &str) -> f64 {
+    if s.hero_class.is_empty() {
+        return 0.0;
+    }
+    s.hero_skills
+        .iter()
+        .find_map(|(key, rank)| {
+            let skill = data::hero_skill(key)?;
+            (skill.perk_type == perk_type).then(|| {
+                skill.coefficient * *rank as f64 / 100.0 * hero_passive_bonus_multiplier(s)
+            })
+        })
+        .unwrap_or(0.0)
+}
+
+/// UPGRADE channel (Hero::getPerkMultiplier): flat unlocked-upgrade perk sum as
+/// a fraction. No halving, no shrine boost.
+pub fn hero_upgrade_multiplier(s: &DominionState, perk: &str) -> f64 {
+    if s.hero_upgrades.is_empty() {
+        return 0.0;
+    }
+    data::hero_upgrade_perk(&s.hero_upgrades, perk) / 100.0
+}
+
+pub fn hero_experience_source_coefficient(class: &str, source: &str) -> f64 {
+    data::hero_class(class)
+        .and_then(|c| c.xp.get(source))
+        .copied()
+        .unwrap_or(0.0)
+}
+
+pub fn hero_raw_experience_gain(s: &DominionState, value: f64, source: &str) -> f64 {
+    hero_experience_source_coefficient(&s.hero_class, source) * value
+}
+
+pub fn hero_experience_gain(s: &DominionState, value: f64, source: &str) -> f64 {
+    hero_raw_experience_gain(s, value, source) * hero_experience_multiplier(s)
+}
+
 // ----------------------------------------------------------------------------
 // Spells. Same-key spell perks do not stack inside a category; resolveSpellPerk
 // applies the best same-category value and sums category results.
 // ----------------------------------------------------------------------------
+
+/// Hourly wizard-strength recovery. Mirrors MilitaryCalculator exactly:
+/// base + race + tech + up to 2 points from 1,000 wizard mastery, with
+/// resilience/100 added only while current strength is below 30.
+pub fn wizard_strength_regen(s: &DominionState) -> f64 {
+    let mastery = s.wizard_mastery.min(1_000) as f64 / 1_000.0 * 2.0;
+    let resilience = if s.wizard_strength < 30.0 {
+        s.resilience as f64 / 100.0
+    } else {
+        0.0
+    };
+    4.0 + race_perk(s, "wizard_strength_recovery")
+        + tp(s, "wizard_strength_recovery")
+        + mastery
+        + resilience
+}
 
 pub fn spell_perk(s: &DominionState, perk: &str) -> f64 {
     let active = s
@@ -235,7 +376,10 @@ mod spell_perk_tests {
 /// Research-point cost of the next tech (TechCalculator::getTechCost).
 pub fn tech_cost(s: &DominionState) -> i64 {
     let raw = 2.5 * s.highest_land_achieved as f64 + 50.0 * s.techs.len() as f64;
-    round_int(raw).max(3750) // * mult (1.0 for Human)
+    round_int(
+        raw * (1.0 + race_perk(s, "tech_cost") / 100.0 + hero_perk_multiplier(s, "tech_cost")),
+    )
+    .max(3750)
 }
 
 /// Tech perk total for a key across researched techs (data-driven).
@@ -401,7 +545,7 @@ pub fn training_queue_by_slot(s: &DominionState, slot: usize) -> i64 {
         .map(|q| q.amount)
         .sum()
 }
-fn land_by_type(s: &DominionState, t: &str) -> i64 {
+pub fn land_by_type(s: &DominionState, t: &str) -> i64 {
     match t {
         "plain" => s.land_plain,
         "swamp" => s.land_swamp,
@@ -413,7 +557,7 @@ fn land_by_type(s: &DominionState, t: &str) -> i64 {
         _ => 0,
     }
 }
-fn building_by_type(s: &DominionState, b: &str) -> i64 {
+pub fn building_by_type(s: &DominionState, b: &str) -> i64 {
     match b {
         "home" => s.building_home,
         "alchemy" => s.building_alchemy,
@@ -434,7 +578,38 @@ fn building_by_type(s: &DominionState, b: &str) -> i64 {
         "shrine" => s.building_shrine,
         "barracks" => s.building_barracks,
         "dock" => s.building_dock,
+        "shipyard" => s.building_shipyard,
         _ => 0,
+    }
+}
+
+/// The race's home land type from the round data ("plain" for unknown races).
+pub fn race_home_land_type(race: &str) -> &'static str {
+    data::get()
+        .races
+        .get(race)
+        .map(|r| r.home_land_type.as_str())
+        .filter(|t| !t.is_empty())
+        .unwrap_or("plain")
+}
+
+/// The land type a building occupies, per PHP `BuildingHelper::getBuildingTypesByRace`:
+/// every building has a fixed land type except `home` and `shrine`, which the PHP unshifts onto the
+/// RACE's `home_land_type` (Gnome/Dwarf/Icekin=mountain, Undead/Vampire=swamp,
+/// Merfolk/Lizardfolk=water, ...; only Human/Nomad/Troll are plain-home).
+pub fn building_land_type(race: &str, building: &str) -> &'static str {
+    if matches!(building, "home" | "shrine") {
+        return race_home_land_type(race);
+    }
+    match building {
+        "alchemy" | "farm" | "smithy" | "masonry" => "plain",
+        "tower" | "wizard_guild" | "temple" => "swamp",
+        "ore_mine" | "gryphon_nest" => "mountain",
+        "guard_tower" | "factory" | "barracks" => "hill",
+        "lumberyard" | "forest_haven" => "forest",
+        "diamond_mine" | "school" => "cavern",
+        "dock" | "shipyard" => "water",
+        _ => "plain",
     }
 }
 
@@ -717,16 +892,20 @@ pub fn max_population_raw(s: &DominionState) -> i64 {
     let home = s.building_home;
     let barracks = s.building_barracks;
     let non_home = s.total_buildings() - home - barracks;
-    // housingPerHome = 30 + race home_housing perk (e.g. Planewalker -5).
+    // housingPerHome = 30 + race home_housing perk.
     let housing_per_home = HOUSING_HOME + round_int(race_perk(s, "home_housing"));
     let housing_per_barren = HOUSING_BARREN
-        + round_int(race_perk(s, "extra_barren_max_population"))
-        + round_int(tp(s, "extra_barren_max_population"));
+        + round_int(race_perk(s, "barren_population"))
+        + round_int(tp(s, "barren_population"));
     home * housing_per_home
         + non_home * HOUSING_NONHOME
         + barracks * HOUSING_BARRACKS
         + construction_queue_total(s) * HOUSING_CONSTRUCTING
         + total_barren_land(s) * housing_per_barren
+        + match round_int(race_perk(s, "barren_water_population")) {
+            0 => 0,
+            bonus => barren_by_type(s, "water") * bonus,
+        }
 }
 
 pub fn max_population_multiplier(s: &DominionState) -> f64 {
@@ -734,7 +913,9 @@ pub fn max_population_multiplier(s: &DominionState) -> f64 {
     let multiplier = 1.0
         + keep_bonus(s)
         + race_perk(s, "max_population") / 100.0
-        + tp(s, "max_population") / 100.0;
+        + round_perk_multiplier(s, "max_population")
+        + tp(s, "max_population") / 100.0
+        + hero_perk_multiplier(s, "max_population");
     multiplier * (1.0 + prestige_multiplier(s))
 }
 
@@ -853,7 +1034,7 @@ pub fn min_defense(s: &DominionState) -> f64 {
 
 // ----------------------------------------------------------------------------
 // Production (ProductionCalculator). Human + perk-less under protection, so
-// race/tech/wonder/spell/hero/guard terms are 0/1; improvement terms included.
+// Race, technology, spells, heroes, and improvements modify production.
 // Production = rfloor(raw * multiplier). Some multipliers are TODO-validated
 // against the golden vectors (noted inline).
 // ----------------------------------------------------------------------------
@@ -884,32 +1065,46 @@ pub fn spires_bonus(s: &DominionState) -> f64 {
     improvement_bonus(s, s.improvement_spires, 0.60, 5000.0)
 }
 
-pub fn platinum_production(s: &DominionState) -> i64 {
-    let platinum_per_alchemy = PLAT_PER_ALCHEMY + spell_perk(s, "platinum_production_raw");
-    let raw = population_employed(s) as f64 * PEASANT_TAX
-        + s.building_alchemy as f64 * platinum_per_alchemy;
-    // race (data-driven) + science improvement + midas spell + tech; guard tax = 0.
-    let mut bonus = science_bonus(s)
-        + race_perk(s, "platinum_production") / 100.0
-        + spell_perk(s, "platinum_production") / 100.0
-        + tp(s, "platinum_production") / 100.0;
-    if bonus > PLAT_PRODUCTION_MAX_BONUS {
-        bonus = PLAT_PRODUCTION_MAX_BONUS;
+/// Guard tax in percentage points, subtracted from the platinum multiplier.
+pub fn guard_tax(s: &DominionState) -> f64 {
+    if !s.in_royal_or_elite_guard {
+        return 0.0;
     }
+    2.0 + tp(s, "guard_tax")
+}
+
+pub fn platinum_production(s: &DominionState) -> i64 {
+    let platinum_per_alchemy = PLAT_PER_ALCHEMY
+        + spell_perk(s, "platinum_production_raw")
+        + round_perk_value(s, "alchemy_platinum_production_raw");
+    let raw = population_employed(s) as f64 * PEASANT_TAX
+        + s.building_alchemy as f64 * platinum_per_alchemy
+        + smuggling_income(s);
+    let bonus = science_bonus(s)
+        + race_perk(s, "platinum_production") / 100.0
+        + round_perk_multiplier(s, "platinum_production")
+        + spell_perk(s, "platinum_production") / 100.0
+        + tp(s, "platinum_production") / 100.0
+        + hero_perk_multiplier(s, "platinum_production")
+        - guard_tax(s) / 100.0;
     rfloor(raw * (1.0 + bonus))
 }
 
 pub fn food_production_multiplier(s: &DominionState) -> f64 {
     // Racial food_production perk (data-driven; Human +5%). + prestige bonus
-    // (getPrestigeMultiplier). tech/wonder/gaia/harbor/hero = 0 for Human.
+    // (getPrestigeMultiplier).
     1.0 + race_perk(s, "food_production") / 100.0
-        + prestige_multiplier(s)
+        + round_perk_multiplier(s, "food_production")
+        + prestige_multiplier(s) * (1.0 + tp(s, "food_production_prestige") / 100.0)
         + spell_perk(s, "food_production") / 100.0
         + tp(s, "food_production") / 100.0
         + harbor_bonus(s)
+        + hero_perk_multiplier(s, "food_production")
 }
 pub fn food_production(s: &DominionState) -> i64 {
-    let raw = s.building_farm as f64 * FOOD_PER_FARM + s.building_dock as f64 * FOOD_PER_DOCK;
+    let raw = s.building_farm as f64
+        * (FOOD_PER_FARM + round_perk_value(s, "farm_food_production_raw"))
+        + s.building_dock as f64 * FOOD_PER_DOCK;
     rfloor(raw * food_production_multiplier(s))
 }
 pub fn food_consumption(s: &DominionState) -> i64 {
@@ -931,6 +1126,7 @@ pub fn lumber_production(s: &DominionState) -> i64 {
     rfloor(
         raw * (1.0
             + (race_perk(s, "lumber_production")
+                + round_perk_value(s, "lumber_production")
                 + spell_perk(s, "lumber_production")
                 + tp(s, "lumber_production"))
                 / 100.0),
@@ -948,11 +1144,13 @@ pub fn lumber_net_change(s: &DominionState) -> i64 {
 }
 
 pub fn mana_production(s: &DominionState) -> i64 {
-    let raw = s.building_tower as f64 * MANA_PER_TOWER
+    let raw = s.building_tower as f64
+        * (MANA_PER_TOWER + round_perk_value(s, "tower_mana_production_raw"))
         + s.building_wizard_guild as f64
             * (MANA_PER_WIZARD_GUILD + spell_perk(s, "wizard_guild_mana_production_raw"));
     let multiplier = 1.0
         + (race_perk(s, "mana_production")
+            + round_perk_value(s, "mana_production")
             + tp(s, "mana_production")
             + spell_perk(s, "mana_production"))
             / 100.0
@@ -974,6 +1172,7 @@ pub fn ore_production(s: &DominionState) -> i64 {
         s.building_ore_mine as f64 * ORE_PER_MINE + unit_perk_production_bonus(s, "ore_production");
     let mult = 1.0
         + (race_perk(s, "ore_production")
+            + round_perk_value(s, "ore_production")
             + spell_perk(s, "ore_production")
             + tp(s, "ore_production"))
             / 100.0;
@@ -983,7 +1182,12 @@ pub fn gem_production(s: &DominionState) -> i64 {
     rfloor(
         s.building_diamond_mine as f64
             * GEMS_PER_DIAMOND_MINE
-            * (1.0 + (race_perk(s, "gem_production") + tp(s, "gem_production")) / 100.0),
+            * (1.0
+                + (race_perk(s, "gem_production")
+                    + round_perk_value(s, "gem_production")
+                    + tp(s, "gem_production"))
+                    / 100.0
+                + hero_perk_multiplier(s, "gem_production")),
     )
 }
 
@@ -1000,12 +1204,97 @@ pub fn tech_production(s: &DominionState) -> i64 {
         effective
             * (1.0
                 + race_perk(s, "tech_production") / 100.0
-                + round_perk_multiplier(s, "tech_production")),
+                + round_perk_multiplier(s, "tech_production")
+                + hero_upgrade_multiplier(s, "tech_production")),
     )
+}
+
+pub fn boat_protection_per_dock(s: &DominionState) -> f64 {
+    (2.25 + 0.05 * s.round_day.max(1) as f64)
+        * (1.0 + harbor_boat_bonus(s) + race_perk(s, "boat_protection") / 100.0).max(0.0)
+}
+
+pub fn boats_protected(s: &DominionState) -> i64 {
+    rceil(s.building_dock as f64 * boat_protection_per_dock(s))
+}
+
+pub fn smuggling_income(s: &DominionState) -> f64 {
+    let rate = round_perk_value(s, "unprotected_boat_platinum_production");
+    if rate == 0.0 || s.in_royal_or_elite_guard {
+        return 0.0;
+    }
+    unprotected_boats(s) * rate
+}
+
+pub fn unprotected_boats(s: &DominionState) -> f64 {
+    let away: i64 = s
+        .queue
+        .iter()
+        .filter(|q| q.source == "invasion" && q.resource == "resource_boats")
+        .map(|q| q.amount)
+        .sum();
+    (s.resource_boats + away as f64 - boats_protected(s) as f64).max(0.0)
+}
+
+pub const SHIPS_PER_BUILDING_HOUR: f64 = 0.025;
+const MAX_SHIPYARD_PERCENTAGE: f64 = 20.0;
+
+/// Number of completed or queued shipyards needed to reach full production.
+pub fn shipyard_cap_count(s: &DominionState) -> i64 {
+    rceil(s.total_land() as f64 * MAX_SHIPYARD_PERCENTAGE / 100.0)
+}
+
+fn ship_production(buildings: i64, land: i64, percent: f64, home: f64) -> f64 {
+    let effective = (buildings as f64).min(land as f64 * percent / 100.0);
+    (effective * SHIPS_PER_BUILDING_HOUR)
+        .min(effective.floor() - home)
+        .max(0.0)
+}
+
+pub fn producing_shipyards(s: &DominionState) -> i64 {
+    s.building_shipyard
+        + s.queue
+            .iter()
+            .filter(|q| q.source == "construction" && q.resource == "building_shipyard")
+            .map(|q| q.amount)
+            .sum::<i64>()
+}
+
+fn warships_readied(yards: i64, land: i64, home: f64) -> f64 {
+    ship_production(yards, land, MAX_SHIPYARD_PERCENTAGE, home)
+}
+
+pub fn warship_production(s: &DominionState) -> f64 {
+    warships_readied(producing_shipyards(s), s.total_land(), s.resource_warships)
+}
+
+/// Both the game tick and intelligence projections round the increment before the balance.
+pub fn warships_after_tick(yards: i64, land: i64, home: f64) -> f64 {
+    php_round(home + php_round(warships_readied(yards, land, home), 4), 4)
+}
+
+pub fn treasure_ship_production(s: &DominionState) -> f64 {
+    if !round_toggle(s, "treasure_hunts", None) {
+        return 0.0;
+    }
+    ship_production(
+        s.building_factory,
+        s.total_land(),
+        10.0,
+        s.resource_treasure_ships,
+    )
+}
+
+pub fn warship_offense_bonus(s: &DominionState, warships: i64) -> f64 {
+    if s.total_land() <= 0 {
+        return 0.0;
+    }
+    (warships.max(0) as f64 / s.total_land() as f64 * 100.0 * 2.0 / 100.0).min(0.40)
 }
 
 pub fn boat_production(s: &DominionState) -> f64 {
     let multiplier = 1.0
+        + race_perk(s, "boat_production") / 100.0
         + tp(s, "boat_production") / 100.0
         + spell_perk(s, "boat_production") / 100.0
         + harbor_boat_bonus(s);
@@ -1044,7 +1333,12 @@ pub fn factory_reduction(s: &DominionState) -> f64 {
 
 pub fn explore_platinum_cost(s: &DominionState) -> i64 {
     let p = explore_platinum_base(total_land(s));
-    round_int(p * (1.0 + tp(s, "explore_platinum_cost") / 100.0))
+    round_int(
+        p * (1.0
+            + round_perk_multiplier(s, "explore_platinum_cost")
+            + tp(s, "explore_platinum_cost") / 100.0
+            + hero_perk_multiplier(s, "explore_cost")),
+    )
 }
 
 fn explore_platinum_base(land: i64) -> f64 {
@@ -1079,25 +1373,38 @@ pub fn explore_draftee_cost(s: &DominionState) -> i64 {
     rfloor(total_land(s) as f64 / 150.0) + 3 + tp(s, "explore_draftee_cost") as i64
 }
 
+pub fn construct_platinum_raw(s: &DominionState) -> i64 {
+    round_int(850.0 + conquered_land(s) as f64 + 1.25 * explored_land(s) as f64)
+}
+
 pub fn construct_platinum_cost(s: &DominionState) -> i64 {
-    let raw = round_int(850.0 + conquered_land(s) as f64 + 1.25 * explored_land(s) as f64);
+    let raw = construct_platinum_raw(s);
     // Race construction_cost perk applies to PLATINUM only (e.g. Firewalker −10%), not
     // lumber — getPlatinumCostMultiplier. Capped at −80% (0.20).
     rfloor(
         raw as f64
             * ((1.0 - factory_reduction(s))
                 + race_perk(s, "construction_cost") / 100.0
+                + round_perk_multiplier(s, "construction_cost")
                 + tp(s, "construction_cost") / 100.0
-                + tp(s, "construction_platinum_cost") / 100.0)
-                .max(0.20),
+                + tp(s, "construction_platinum_cost") / 100.0
+                + hero_perk_multiplier(s, "construction_cost"))
+            .max(0.20),
     )
 }
 
+pub fn construct_lumber_raw(s: &DominionState) -> i64 {
+    round_int(87.5 + conquered_land(s) as f64 / 4.25 + 0.285 * explored_land(s) as f64)
+}
+
 pub fn construct_lumber_cost(s: &DominionState) -> i64 {
-    let raw = round_int(87.5 + conquered_land(s) as f64 / 4.25 + 0.285 * explored_land(s) as f64);
+    let raw = construct_lumber_raw(s);
     rfloor(
         raw as f64
-            * ((1.0 - factory_reduction(s)) + tp(s, "construction_lumber_cost") / 100.0).max(0.25),
+            * ((1.0 - factory_reduction(s))
+                + tp(s, "construction_lumber_cost") / 100.0
+                + hero_perk_multiplier(s, "construction_cost"))
+            .max(0.25),
     )
 }
 
@@ -1161,10 +1468,12 @@ pub fn smithy_reduction(s: &DominionState) -> f64 {
 
 /// Specialist/elite training cost multiplier (smithies -2%/% owned, cap -36%).
 pub fn specialist_elite_multiplier(s: &DominionState) -> f64 {
-    1.0 - smithy_reduction(s) + tp(s, "military_cost") / 100.0
+    1.0 - smithy_reduction(s)
+        + tp(s, "military_cost") / 100.0
+        + hero_perk_multiplier(s, "military_cost")
 }
 
-pub const TRAINING_RESOURCES: [&str; 5] = ["platinum", "ore", "mana", "lumber", "gems"];
+pub const TRAINING_RESOURCES: [&str; 6] = ["platinum", "ore", "mana", "lumber", "gems", "boats"];
 
 /// Per-unit specialist/elite training costs for race unit slot 1..=4.
 /// Resource names are bare engine resources (`platinum`, `ore`, ...); callers that
@@ -1182,7 +1491,7 @@ pub fn unit_training_costs(s: &DominionState, slot: usize) -> Vec<(&'static str,
         if base <= 0 {
             continue;
         }
-        let amount = if res == "ore" && s.race == "gnome" {
+        let amount = if res == "boats" || (res == "ore" && s.race == "gnome") {
             base
         } else {
             rceil(base as f64 * m)
@@ -1396,7 +1705,11 @@ pub fn defensive_power_multiplier_reduced(s: &DominionState, reduction: f64) -> 
     // guard towers + walls + Ares + racial/tech defense perks (0 for Human).
     (1.0 + guard_tower_bonus(s)
         + walls_bonus(s)
-        + (race_perk(s, "defense") + spell_perk(s, "defense") + tp(s, "defense")) / 100.0
+        + (race_perk(s, "defense")
+            + round_perk_value(s, "defense")
+            + spell_perk(s, "defense")
+            + tp(s, "defense"))
+            / 100.0
         - reduction)
         .max(1.0)
 }
@@ -1477,7 +1790,12 @@ pub fn offensive_power_multiplier(s: &DominionState) -> f64 {
     // prestige (prestige/10000). Wonder + hero offense = 0 (none in protection).
     1.0 + gryphon_nest_bonus(s)
         + forges_bonus(s)
-        + (race_perk(s, "offense") + spell_perk(s, "offense") + tp(s, "offense")) / 100.0
+        + (race_perk(s, "offense")
+            + round_perk_value(s, "offense")
+            + spell_perk(s, "offense")
+            + tp(s, "offense"))
+            / 100.0
+        + hero_upgrade_multiplier(s, "offense")
         + favorable_terrain_bonus(s)
         + prestige_multiplier(s)
 }
@@ -1909,5 +2227,102 @@ mod boat_tests {
             0.0,
             "no boats -> 0 sendable OP"
         );
+    }
+}
+
+#[cfg(test)]
+mod hero_tests {
+    use super::*;
+
+    fn base_state() -> DominionState {
+        let mut s = crate::config::start_state("advanced", 0, "human");
+        s.land_plain = 1000; // total_land = 1000 for round shrine ratios
+        s
+    }
+
+    /// XP → level follows the threshold table in the loaded hero package.
+    #[test]
+    fn xp_level_table_follows_loaded_ruleset() {
+        let levels = &data::get().heroes.experience_levels;
+        assert!(!levels.is_empty());
+        for (level, threshold) in levels.iter().copied().enumerate() {
+            assert_eq!(
+                data::hero_level_for_xp(threshold),
+                level as i64,
+                "threshold {threshold} should reach level {level}"
+            );
+            if let Some(next) = levels.get(level + 1).copied() {
+                assert_eq!(
+                    data::hero_level_for_xp(next - 1e-6),
+                    level as i64,
+                    "XP immediately below {next} should remain level {level}"
+                );
+            }
+        }
+        assert_eq!(
+            data::hero_level_for_xp(levels.last().copied().unwrap() + 1_000_000.0),
+            levels.len() as i64 - 1
+        );
+    }
+
+    #[test]
+    fn skills_stack_and_share_shrine_bonus() {
+        let mut s = base_state();
+        s.hero_class = "vanguard".into();
+        s.hero_experience = 8_000.0;
+        assert_eq!(hero_perk_multiplier(&s, "platinum_production"), 0.0);
+        s.hero_skills.insert("alchemist".into(), 10);
+        s.hero_skills.insert("farmer".into(), 4);
+        for (shrines, boost) in [(0, 1.0), (30, 2.2), (50, 3.0), (120, 3.0)] {
+            s.building_shrine = shrines;
+            assert!((hero_perk_multiplier(&s, "platinum_production") - 0.03 * boost).abs() < 1e-12);
+            assert!((hero_perk_multiplier(&s, "food_production") - 0.06 * boost).abs() < 1e-12);
+            assert_eq!(hero_experience_gain(&s, 100.0, "exploration"), 160.0);
+        }
+    }
+
+    #[test]
+    fn class_selects_experience_sources() {
+        let mut s = base_state();
+        for (class, invasion, exploration, spy, magic) in [
+            ("vanguard", 2., 1.6, 0., 0.),
+            ("shadow", 1., 0.8, 1., 2.),
+            ("champion", 1., 0.8, 0.5, 1.),
+            ("scion", 0., 1.6, 1., 2.),
+            ("", 0., 0., 0., 0.),
+        ] {
+            s.hero_class = class.into();
+            for (source, xp) in [
+                ("invasion", invasion),
+                ("exploration", exploration),
+                ("spy", spy),
+                ("magic", magic),
+                ("other", 0.),
+            ] {
+                assert_eq!(hero_raw_experience_gain(&s, 1., source), xp);
+            }
+        }
+    }
+
+    /// The hero term feeds the same uncapped additive platinum stack.
+    #[test]
+    fn platinum_production_includes_hero_uncapped() {
+        let mut s = base_state();
+        s.building_alchemy = 100;
+        s.peasants = 0;
+        s.improvement_science = 50_000_000; // science near its 20% max
+        s.hero_class = "vanguard".into();
+        s.hero_skills.insert("alchemist".into(), 10);
+        s.hero_experience = 8_000.0;
+        s.building_shrine = 50; // hero term 9%
+        let raw = s.building_alchemy as f64 * 45.0;
+
+        let with_hero = platinum_production(&s);
+        let mut no_hero = s.clone();
+        no_hero.hero_class.clear();
+        // 100 alchemies × 45 = 4500 raw; hero adds 9% of raw = 405 exactly
+        // (science identical on both sides).
+        assert_eq!(with_hero - platinum_production(&no_hero), 405);
+        assert!(with_hero as f64 > raw);
     }
 }

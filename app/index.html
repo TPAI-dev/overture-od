@@ -20,12 +20,15 @@
       <span class="ruleset-badge" id="rulesetBadge" title="Compiled game ruleset">…</span>
     </div>
 
-    <button class="builds-btn" id="undoBtn" title="Undo last change (⌘Z / Ctrl+Z)" disabled>↶&nbsp;undo</button>
-    <button class="builds-btn" id="redoBtn" title="Redo (⇧⌘Z / Ctrl+Y)" disabled>↷&nbsp;redo</button>
-    <button class="builds-btn" id="buildsBtn" title="Save / load builds">⌗&nbsp;builds</button>
-    <button class="builds-btn" id="logBtn" title="Export an importable protection log (.txt) — the game's protection import will replay these actions">⇩&nbsp;log</button>
-    <button class="builds-btn" id="excelBtn" title="Create an editable Round 51 Excel sim with this build filled into its orange input cells">⇩&nbsp;Excel</button>
-    <button class="builds-btn" id="resetBtn" title="Clear the build back to a blank canvas">↺&nbsp;reset</button>
+    <div class="topbar-actions">
+      <button class="builds-btn" id="undoBtn" title="Undo last change (⌘Z / Ctrl+Z)" disabled>↶&nbsp;undo</button>
+      <button class="builds-btn" id="redoBtn" title="Redo (⇧⌘Z / Ctrl+Y)" disabled>↷&nbsp;redo</button>
+      <button class="builds-btn" id="buildsBtn" title="Save / load builds">⌗&nbsp;builds</button>
+      <button class="builds-btn" id="logBtn" title="Export an importable protection log (.txt) — the game's protection import will replay these actions">⇩&nbsp;log</button>
+      <button class="builds-btn" id="excelBtn" title="Create an editable Round 51 Excel sim with this build filled into its orange input cells">⇩&nbsp;Excel</button>
+      <button class="builds-btn" id="resetBtn" title="Clear the build back to a blank canvas">↺&nbsp;reset</button>
+      <button class="builds-btn" id="appearanceBtn" aria-label="Appearance" aria-haspopup="dialog">Aa</button>
+    </div>
 
     <div class="topbar-controls">
       <label class="field">
@@ -125,6 +128,29 @@
 <div class="builds-scrim" id="buildsScrim" hidden></div>
 <div class="builds-pop" id="buildsPop" hidden role="dialog" aria-label="Build library"></div>
 <input type="file" id="buildsImport" accept="application/json" hidden />
+
+<dialog id="appearance" aria-labelledby="appearanceTitle">
+  <h2 id="appearanceTitle">Appearance</h2>
+  <label for="textSize">Text size</label>
+  <select id="textSize">
+    <option value="compact">Compact</option>
+    <option value="standard">Standard</option>
+    <option value="large">Large</option>
+    <option value="extra-large">Extra large</option>
+  </select>
+  <label for="interfaceZoom">Interface zoom</label>
+  <div class="zoom-controls">
+    <button id="zoomOut" aria-label="Zoom out">−</button>
+    <select id="interfaceZoom"></select>
+    <button id="zoomIn" aria-label="Zoom in">+</button>
+  </div>
+  <p>Use Ctrl or ⌘ with + or − to zoom, or 0 to return to 100%.</p>
+  <p id="appearanceStatus" role="status"></p>
+  <div class="appearance-actions">
+    <button id="appearanceReset">Restore defaults</button>
+    <button id="appearanceDone">Done</button>
+  </div>
+</dialog>
 
 <script type="module" src="./src/app.js"></script>
 </body>

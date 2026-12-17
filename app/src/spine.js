@@ -5,9 +5,9 @@
 const C = {
   land: "#cf8a63", landFill: "rgba(207,138,99,.16)", draftee: "#6aa8d8", dp: "#d8d2c2",
   mana: "#7e86d6", plat: "#d9b25a", food: "#7ec27a", ore: "#c2705a", green: "#5fd08a", amber: "#e3a93f",
-  line: "#262a32", faint: "#5e6571", dim: "#9aa0ab", grid: "#1d2128", panel: "#14161b",
+  line: "#262a32", faint: "#929baa", dim: "#9aa0ab", grid: "#1d2128", panel: "#14161b",
 };
-const PAD = 18, TOP = 8, CURVE_H = 28, TICK_Y = 44, FLAG_Y = 42, SPELL_Y0 = 60, LANE_H = 8, MAX_LANES = 4;
+const PAD = 20, MAX_LANES = 4;
 // Self-spell bars are coloured by the resource their effect touches (on-theme with the rest of the
 // instrument): Midas → platinum gold, Gaia's → food green, Mining → ore, Ares → defence, the rest mana.
 const SPELL_COLOR = { midas_touch: C.plat, gaias_watch: C.food, mining_strength: C.ore, ares_call: C.dp, harmony: C.mana };
@@ -46,7 +46,10 @@ export class Spine {
       window.addEventListener("resize", () => this.resize());
     }
   }
-  _localX(e) { const r = this.cv.getBoundingClientRect(); return e.clientX - r.left; }
+  _localX(e) {
+    const r = this.cv.getBoundingClientRect();
+    return (e.clientX - r.left) * this.cv.clientWidth / r.width;
+  }
   _nextEvent(dir) {
     const hrs = this.markers.map((m) => m.hour).sort((a, b) => a - b);
     const next = dir > 0 ? hrs.find((h) => h > this.ph) : [...hrs].reverse().find((h) => h < this.ph);
@@ -58,9 +61,14 @@ export class Spine {
     const dpr = window.devicePixelRatio || 1;
     const w = this.cv.clientWidth, h = this.cv.clientHeight;
     if (!w || !h) return; // not laid out yet — the observer will fire again with a real size
-    const bw = Math.round(w * dpr), bh = Math.round(h * dpr);
+    const style = getComputedStyle(this.cv);
+    this.caption = parseFloat(style.getPropertyValue("--type-caption")) || 11;
+    this.small = parseFloat(style.getPropertyValue("--type-small")) || 12;
+    // CSS zoom scales the painted canvas independently of device pixel ratio.
+    const rect = this.cv.getBoundingClientRect();
+    const bw = Math.round(rect.width * dpr), bh = Math.round(rect.height * dpr);
     if (this.cv.width !== bw || this.cv.height !== bh) { this.cv.width = bw; this.cv.height = bh; }
-    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.ctx.setTransform(bw / w, 0, 0, bh / h, 0, 0);
     this.W = w; this.H = h; this.draw();
   }
   // Max hour = highest row index, data-driven (protection + OOP + post-OOP). The axis math
@@ -83,7 +91,7 @@ export class Spine {
   }
 
   draw() {
-    const { ctx } = this; if (!this.W) return;
+    const { ctx, caption, small } = this; if (!this.W) return;
     ctx.clearRect(0, 0, this.W, this.H);
     ctx.fillStyle = C.panel; ctx.fillRect(0, 0, this.W, this.H);
 
@@ -98,81 +106,94 @@ export class Spine {
     // subtle day shading inside protection (the 24–48h block)
     ctx.fillStyle = "rgba(255,255,255,.012)"; ctx.fillRect(this.xOf(24), 0, this.xOf(Math.min(48, mh)) - this.xOf(24), this.H);
 
-    // hour grid + labels
-    ctx.textBaseline = "middle"; ctx.font = "10px 'IBM Plex Mono', monospace";
+    // Reserve only occupied spell lanes so the curve gets the remaining height.
+    const spans = this.spellSpans();
+    const laneEnd = [];
+    for (const sp of spans) {
+      const free = laneEnd.findIndex((end) => end <= sp.start);
+      sp.lane = free < 0 ? laneEnd.length : free;
+      if (sp.lane < MAX_LANES) laneEnd[sp.lane] = sp.end;
+    }
+    const curveTop = small + 5, laneH = caption + 3, bubbleH = small + 4;
+    const spellTop = this.H - bubbleH - 1 - laneEnd.length * laneH;
+    const tickY = spellTop - small - 7, curveH = tickY - 4 - curveTop;
+    ctx.textBaseline = "middle"; ctx.font = `${small}px 'IBM Plex Mono', monospace`;
+    const minSpacing = ctx.measureText(String(mh)).width + 12;
+    let labelStep = 6;
+    while (labelStep < mh && this.xOf(labelStep) - this.xOf(0) < minSpacing) labelStep *= 2;
     for (let h = 0; h <= mh; h++) {
       const x = this.xOf(h);
-      ctx.strokeStyle = h % 6 === 0 ? C.line : C.grid;
-      ctx.beginPath(); ctx.moveTo(x, TICK_Y - 3); ctx.lineTo(x, TICK_Y + 3); ctx.stroke();
-      if (h % 6 === 0) { ctx.fillStyle = C.faint; ctx.textAlign = "center"; ctx.fillText(String(h), x, TICK_Y + 12); }
+      ctx.strokeStyle = h % labelStep === 0 ? C.line : C.grid;
+      ctx.beginPath(); ctx.moveTo(x, tickY - 3); ctx.lineTo(x, tickY + 3); ctx.stroke();
+      if (h % labelStep === 0) { ctx.fillStyle = C.faint; ctx.textAlign = "center"; ctx.fillText(String(h), x, tickY + 5 + small / 2); }
     }
 
     // land-growth curve (area + line)
     if (this.rows.length) {
       const lands = this.rows.map((r) => r.land + (r.incoming || 0));
       const lo = 350, hi = Math.max(lo + 1, ...lands);
-      const yOf = (v) => TOP + CURVE_H - ((v - lo) / (hi - lo)) * CURVE_H;
-      ctx.beginPath(); ctx.moveTo(this.xOf(0), TOP + CURVE_H);
+      const yOf = (v) => curveTop + curveH - ((v - lo) / (hi - lo)) * curveH;
+      ctx.beginPath(); ctx.moveTo(this.xOf(0), curveTop + curveH);
       this.rows.forEach((r, i) => ctx.lineTo(this.xOf(i), yOf(lands[i])));
-      ctx.lineTo(this.xOf(this.rows.length - 1), TOP + CURVE_H); ctx.closePath();
+      ctx.lineTo(this.xOf(this.rows.length - 1), curveTop + curveH); ctx.closePath();
       ctx.fillStyle = C.landFill; ctx.fill();
       ctx.beginPath(); this.rows.forEach((r, i) => (i ? ctx.lineTo(this.xOf(i), yOf(lands[i])) : ctx.moveTo(this.xOf(i), yOf(lands[i]))));
       ctx.strokeStyle = C.land; ctx.lineWidth = 1.5; ctx.stroke();
     }
 
-    // self-spell duration band — each active spell is a horizontal bar over the hours it's up,
-    // packed into lanes so concurrent spells stack rather than collide.
-    const spans = this.spellSpans();
-    const laneEnd = [];
-    ctx.textBaseline = "middle";
+    // Self-spell durations
+    ctx.font = `700 ${caption}px 'Space Grotesk', sans-serif`; ctx.textAlign = "left";
     spans.forEach((sp) => {
-      let lane = laneEnd.findIndex((end) => end <= sp.start);
-      if (lane === -1) lane = laneEnd.length;
-      if (lane >= MAX_LANES) return; // overflow guard (rare: >4 concurrent spells)
-      laneEnd[lane] = sp.end;
-      const y = SPELL_Y0 + lane * LANE_H, bh = LANE_H - 2;
+      if (sp.lane >= MAX_LANES) return;
+      const y = spellTop + sp.lane * laneH, bh = laneH - 1;
       const x0 = this.xOf(sp.start), x1 = this.xOf(Math.min(sp.end, mh)), w = Math.max(3, x1 - x0);
       ctx.globalAlpha = 0.92; ctx.fillStyle = spellColor(sp.key); ctx.fillRect(x0, y, w, bh); ctx.globalAlpha = 1;
-      ctx.save(); ctx.beginPath(); ctx.rect(x0, y, w, bh); ctx.clip();
-      ctx.fillStyle = "#0c0d10"; ctx.font = "700 8px 'Space Grotesk', sans-serif"; ctx.textAlign = "left";
-      ctx.fillText(spellLabel(sp.key), x0 + 4, y + bh / 2 + 0.5);
-      ctx.restore();
+      const label = spellLabel(sp.key);
+      if (ctx.measureText(label).width + 8 <= w) {
+        ctx.fillStyle = "#0c0d10";
+        ctx.fillText(label, x0 + 4, y + bh / 2 + 0.5);
+      }
     });
 
-    // event flags
-    ctx.font = "9px 'Space Grotesk', sans-serif"; ctx.textAlign = "left";
-    this.markers.forEach((m) => {
+    // Keep every flag. Reserve label space for OOP first, then the inspected event.
+    const occupied = [];
+    const priority = (m) => m.oop ? 0 : m.hour === (this.hover ?? this.ph) ? 1 : 2;
+    [...this.markers].sort((a, b) => priority(a) - priority(b) || a.hour - b.hour).forEach((m) => {
       const x = this.xOf(m.hour);
       if (m.oop) {
         // OUT OF PROTECTION — the headline boundary: a bold full-height dashed divider + label.
         ctx.save();
         ctx.strokeStyle = m.color; ctx.lineWidth = 2; ctx.setLineDash([4, 3]);
-        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, this.H); ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.fillStyle = m.color; ctx.font = "700 9px 'Space Grotesk', sans-serif";
-        ctx.textAlign = "left"; ctx.textBaseline = "top"; ctx.fillText(m.label, x + 4, 1);
+        ctx.beginPath(); ctx.moveTo(x, curveTop - 2); ctx.lineTo(x, this.H); ctx.stroke();
         ctx.restore();
-        return;
+      } else {
+        ctx.strokeStyle = m.color; ctx.globalAlpha = .5; ctx.beginPath(); ctx.moveTo(x, curveTop); ctx.lineTo(x, tickY - 2); ctx.stroke(); ctx.globalAlpha = 1;
+        ctx.fillStyle = m.color; ctx.beginPath(); ctx.moveTo(x, curveTop + 3); ctx.lineTo(x + 5, curveTop - 2); ctx.lineTo(x, curveTop - 2); ctx.closePath(); ctx.fill();
       }
-      ctx.strokeStyle = m.color; ctx.globalAlpha = .5; ctx.beginPath(); ctx.moveTo(x, TOP); ctx.lineTo(x, FLAG_Y); ctx.stroke(); ctx.globalAlpha = 1;
-      ctx.fillStyle = m.color; ctx.beginPath(); ctx.moveTo(x, TOP - 2); ctx.lineTo(x + 5, TOP - 6); ctx.lineTo(x, TOP - 6); ctx.closePath(); ctx.fill();
-      ctx.fillStyle = C.dim; ctx.fillText(m.label, x + 4, TOP + 2);
+      ctx.font = m.oop ? `700 ${small}px 'Space Grotesk', sans-serif` : `${caption}px 'Space Grotesk', sans-serif`;
+      const width = ctx.measureText(m.label).width;
+      const left = [x, x - width].find((l) => l >= 0 && l + width <= this.W &&
+        occupied.every(([start, end]) => l + width + 6 <= start || l >= end + 6));
+      if (left === undefined) return;
+      occupied.push([left, left + width]);
+      ctx.fillStyle = m.oop ? m.color : C.dim; ctx.fillText(m.label, left, 2 + small / 2);
     });
 
     // hover ghost
     if (this.hover != null && this.hover !== this.ph) {
       const x = this.xOf(this.hover);
-      ctx.strokeStyle = C.faint; ctx.setLineDash([2, 3]); ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, this.H); ctx.stroke(); ctx.setLineDash([]);
+      ctx.strokeStyle = C.faint; ctx.setLineDash([2, 3]); ctx.beginPath(); ctx.moveTo(x, curveTop); ctx.lineTo(x, this.H); ctx.stroke(); ctx.setLineDash([]);
     }
 
     // playhead
     const px = this.xOf(this.ph);
-    ctx.strokeStyle = C.land; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, this.H); ctx.stroke();
-    ctx.fillStyle = C.land; ctx.beginPath(); ctx.moveTo(px - 5, 0); ctx.lineTo(px + 5, 0); ctx.lineTo(px, 7); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = C.land; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(px, curveTop); ctx.lineTo(px, this.H); ctx.stroke();
+    ctx.fillStyle = C.land; ctx.beginPath(); ctx.moveTo(px - 5, curveTop - 2); ctx.lineTo(px + 5, curveTop - 2); ctx.lineTo(px, curveTop + 5); ctx.closePath(); ctx.fill();
     // playhead hour bubble
     const lbl = String(this.ph).padStart(2, "0");
-    ctx.font = "600 11px 'IBM Plex Mono', monospace"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-    const bw = 22; ctx.fillStyle = C.land; ctx.fillRect(px - bw / 2, this.H - 16, bw, 14);
-    ctx.fillStyle = "#1a120c"; ctx.fillText(lbl, px, this.H - 8);
+    ctx.font = `600 ${small}px 'IBM Plex Mono', monospace`; ctx.textAlign = "center";
+    const bw = Math.ceil(ctx.measureText(lbl).width) + 8;
+    ctx.fillStyle = C.land; ctx.fillRect(px - bw / 2, this.H - bubbleH, bw, bubbleH);
+    ctx.fillStyle = "#1a120c"; ctx.fillText(lbl, px, this.H - bubbleH / 2);
   }
 }

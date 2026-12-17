@@ -78,6 +78,11 @@
   border-radius: 10px; width: min(25em, 94%); padding: 1.4em; max-height: 92%;
   font-size: max(14px, var(--type-body)); box-shadow: 0 12px 52px rgba(0,0,0,.45);
 }
+#appearance:not([open]) { display: none; }
+#appearance.appearance-panel[open] {
+  display: block; position: fixed; z-index: 65; top: 50%; left: 50%; margin: 0;
+  transform: translate(-50%, -50%); overflow: auto;
+}
 #appearance::backdrop { background: rgba(6,7,9,.44); }
 #appearance h2 { margin: 0; font-size: 1.3em; }
 #appearance label { display: block; margin: 1em 0 .4em; font-weight: 600; }
@@ -686,6 +691,23 @@ select.field-input { text-transform: capitalize; cursor: pointer; }
 @container window (max-width: 77em) {
   .charts-grid { grid-template-columns: repeat(2, 1fr); grid-auto-rows: 188px; }
   .charts { height: auto; }
+}
+
+/* Older WebKit has CSS zoom but no container queries. Keep the narrow
+   layout usable there even when zoom reduces the available width. */
+@supports not (container-type: inline-size) {
+  @media (max-width: 1360px) {
+    #app { height: auto; grid-template-rows: auto auto auto auto; }
+    .workspace { grid-template-columns: minmax(0, 1fr); }
+    .ledger-panel { height: max(320px, var(--viewport-height, 100vh) * .58); }
+    .charts-grid { grid-template-columns: repeat(2, 1fr); grid-auto-rows: 188px; }
+    .charts { height: auto; }
+  }
+  .spine-readout, .readout-hint, .charts-head { flex-wrap: wrap; }
+  .editor { overflow: auto; }
+  .ed-main { flex-wrap: wrap; flex: none; }
+  .ed-form { min-width: min(360px, 100%); }
+  .ed-queue { flex: 1 1 320px; }
 }
 
 /* When the ledger alone is too wide, keep every value with its hour and label. */

@@ -18,7 +18,7 @@ export function zoomShortcut(event, current) {
   return null;
 }
 
-export function initAppearance() {
+export function initAppearance({ nativeZoom = false }) {
   const root = document.documentElement;
   const dialog = document.getElementById("appearance");
   const trigger = document.getElementById("appearanceBtn");
@@ -36,7 +36,7 @@ export function initAppearance() {
     root.dataset.textSize = size.value = state.size;
     zoom.value = String(state.zoom);
     minus.disabled = state.zoom === ZOOM[0];
-    plus.disabled = state.zoom === ZOOM.at(-1);
+    plus.disabled = state.zoom === ZOOM[ZOOM.length - 1];
     trigger.title = "Appearance · " + size.selectedOptions[0].text + " · " + zoom.value + "%";
   }
 
@@ -50,13 +50,13 @@ export function initAppearance() {
       if (state !== next) return;
       status.textContent = "";
       try {
-        if (window.__TAURI__) {
+        if (nativeZoom) {
           if (appliedZoom !== next.zoom) {
             await window.__TAURI__.webview.getCurrentWebview().setZoom(next.zoom / 100);
             appliedZoom = next.zoom;
           }
         } else {
-          // Browser design preview has no native webview.
+          // Browser preview and Macs without WKWebView page zoom.
           root.style.zoom = String(next.zoom / 100);
           root.style.setProperty("--viewport-height", (10000 / next.zoom) + "vh");
         }
@@ -72,8 +72,27 @@ export function initAppearance() {
     });
   }
 
-  trigger.addEventListener("click", () => dialog.showModal());
-  dialog.querySelector("#appearanceDone").addEventListener("click", () => dialog.close());
+  const done = dialog.querySelector("#appearanceDone");
+  if (typeof dialog.showModal === "function") {
+    trigger.addEventListener("click", () => dialog.showModal());
+    done.addEventListener("click", () => dialog.close());
+  } else {
+    // Before Safari 15.4, present the same controls as a nonmodal panel.
+    dialog.classList.add("appearance-panel");
+    dialog.setAttribute("role", "dialog");
+    const close = () => {
+      dialog.removeAttribute("open");
+      trigger.focus();
+    };
+    trigger.addEventListener("click", () => {
+      dialog.setAttribute("open", "");
+      size.focus();
+    });
+    done.addEventListener("click", close);
+    dialog.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") close();
+    });
+  }
   dialog.querySelector("#appearanceReset").addEventListener("click", () => apply(preferences()));
   size.addEventListener("change", () => apply({ ...state, size: size.value }));
   zoom.addEventListener("change", () => apply({ ...state, zoom: Number(zoom.value) }));

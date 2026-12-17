@@ -203,7 +203,7 @@ function showResource() { return true; }
 const buildingLandOf = (b) => (meta && meta.buildingLand && meta.buildingLand[b]) || "plain";
 
 async function init() {
-  initAppearance();
+  initAppearance(await engine.capabilities());
   document.body.dataset.reducedMotion = String(matchMedia("(prefers-reduced-motion: reduce)").matches);
   setModeBadge();
 
@@ -353,10 +353,14 @@ async function init() {
   updateHistoryButtons();
 
   document.addEventListener("keydown", onKey);
-  new ResizeObserver(fitLedger).observe($("#ledgerScroll"));
-  $("#textSize").addEventListener("change", fitLedger);
-  $("#appearanceReset").addEventListener("click", fitLedger);
-  document.fonts.ready.then(fitLedger);
+  function refitLedger() {
+    fitLedger();
+    revealActiveHour();
+  }
+  new ResizeObserver(refitLedger).observe($("#ledgerScroll"));
+  $("#textSize").addEventListener("change", refitLedger);
+  $("#appearanceReset").addEventListener("click", refitLedger);
+  document.fonts.ready.then(refitLedger);
 
   // Per-hour overspend tooltip — delegated on the (persistent) ledger body so it survives re-renders;
   // shows instantly on hover/focus of a ⚠ marker, hides on leave or when the ledger scrolls.
@@ -377,7 +381,7 @@ async function init() {
 }
 
 function onKey(e) {
-  if ($("#appearance").open || (e.target.id === "appearanceBtn" && e.key === " ")) return;
+  if ($("#appearance").contains(e.target) || (e.target.id === "appearanceBtn" && e.key === " ")) return;
   // Undo / redo work globally — even while a topbar/editor input is focused — since the app's
   // plan history is the meaningful one here (our inputs are number/select, not rich text).
   const mod = e.metaKey || e.ctrlKey;
@@ -698,6 +702,10 @@ function hideHourTip() { if (hourTip) hourTip.hidden = true; }
 
 function markActiveRow() {
   document.querySelectorAll("#ledgerBody tr").forEach((tr) => tr.classList.toggle("is-active", +tr.dataset.h === playhead));
+  revealActiveHour();
+}
+
+function revealActiveHour() {
   const active = document.querySelector("#ledgerBody tr.is-active");
   if (!active) return;
   // Scrubbing must never scroll the timeline out from under the pointer.

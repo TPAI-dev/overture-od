@@ -1,3 +1,4 @@
+import { initAppearance } from "./appearance.js";
 import { prepareSeason, samePerks } from "./season.js";
 import { engine } from "./bridge.js";
 import { previewRaceChange } from "./race.js";
@@ -202,6 +203,7 @@ function showResource() { return true; }
 const buildingLandOf = (b) => (meta && meta.buildingLand && meta.buildingLand[b]) || "plain";
 
 async function init() {
+  initAppearance(await engine.capabilities());
   document.body.dataset.reducedMotion = String(matchMedia("(prefers-reduced-motion: reduce)").matches);
   setModeBadge();
 
@@ -351,7 +353,14 @@ async function init() {
   updateHistoryButtons();
 
   document.addEventListener("keydown", onKey);
-  window.addEventListener("resize", () => { renderLedger(); });
+  function refitLedger() {
+    fitLedger();
+    revealActiveHour();
+  }
+  new ResizeObserver(refitLedger).observe($("#ledgerScroll"));
+  $("#textSize").addEventListener("change", refitLedger);
+  $("#appearanceReset").addEventListener("click", refitLedger);
+  document.fonts.ready.then(refitLedger);
 
   // Per-hour overspend tooltip — delegated on the (persistent) ledger body so it survives re-renders;
   // shows instantly on hover/focus of a ⚠ marker, hides on leave or when the ledger scrolls.
@@ -372,6 +381,7 @@ async function init() {
 }
 
 function onKey(e) {
+  if ($("#appearance").contains(e.target) || (e.target.id === "appearanceBtn" && e.key === " ")) return;
   // Undo / redo work globally — even while a topbar/editor input is focused — since the app's
   // plan history is the meaningful one here (our inputs are number/select, not rich text).
   const mod = e.metaKey || e.ctrlKey;
@@ -616,6 +626,17 @@ function renderScore(f) {
   // row (see renderLedger) — there is no topbar summary box anymore (it crowded the score bar).
 }
 
+// Prices, incoming land and long plans can change the number of digits in a
+// column. Measure the actual table before trading a single row for extra lines.
+function fitLedger() {
+  const frame = $("#ledgerScroll");
+  const table = $("#ledger");
+  table.classList.remove("tight", "wrapped");
+  if (frame.scrollWidth <= frame.clientWidth) return;
+  table.classList.add("tight");
+  if (frame.scrollWidth > frame.clientWidth) table.classList.add("wrapped");
+}
+
 function renderLedger(editHour = null) {
   const head = $("#ledgerHead"), body = $("#ledgerBody");
   const cols = COLUMNS.filter((c) => showResource(c.key)); // per-race column visibility (ore/gems)
@@ -647,11 +668,12 @@ function renderLedger(editHour = null) {
       const neg = v < 0;
       const changed = editHour != null && prev && prev.rows[r.hour] && c.get(prev.rows[r.hour]) !== v && r.hour >= editHour;
       const delay = changed ? Math.min(360, (r.hour - editHour) * 10) : 0;
-      html += `<td class="col-c ${neg ? "neg" : ""} ${changed ? "wake" : ""}" style="--col:${c.dim ? "var(--text-faint)" : c.c}${changed ? `;animation-delay:${delay}ms` : ""}">${c.disp ? c.disp(r) : int(v)}</td>`;
+      html += `<td data-label="${c.label}" class="col-c ${neg ? "neg" : ""} ${changed ? "wake" : ""}" style="--col:${c.dim ? "var(--text-faint)" : c.c}${changed ? `;animation-delay:${delay}ms` : ""}">${c.disp ? c.disp(r) : int(v)}</td>`;
     }
     html += "</tr>";
   }
   body.innerHTML = html;
+  fitLedger();
   body.querySelectorAll("tr[data-h]").forEach((tr) => {
     tr.addEventListener("click", () => { const h = +tr.dataset.h; setPlayhead(h); editor.open(h); }); // h=0 → opening build
   });
@@ -669,9 +691,10 @@ function showHourTip(el) {
   hourTip.textContent = "⚠ " + (el.dataset.warn || "overspent this hour");
   hourTip.hidden = false;
   const r = el.getBoundingClientRect();
-  let left = r.right + 8, top = r.top - 4;
-  if (left + hourTip.offsetWidth > window.innerWidth - 8) left = r.left - hourTip.offsetWidth - 8; // flip left if it'd clip
-  top = Math.min(top, window.innerHeight - hourTip.offsetHeight - 8);
+  const scale = Number(document.documentElement.style.zoom) || 1;
+  let left = r.right / scale + 8, top = r.top / scale - 4;
+  if (left + hourTip.offsetWidth > window.innerWidth / scale - 8) left = r.left / scale - hourTip.offsetWidth - 8;
+  top = Math.min(top, window.innerHeight / scale - hourTip.offsetHeight - 8);
   hourTip.style.left = Math.max(8, left) + "px";
   hourTip.style.top = Math.max(8, top) + "px";
 }
@@ -679,8 +702,20 @@ function hideHourTip() { if (hourTip) hourTip.hidden = true; }
 
 function markActiveRow() {
   document.querySelectorAll("#ledgerBody tr").forEach((tr) => tr.classList.toggle("is-active", +tr.dataset.h === playhead));
+  revealActiveHour();
+}
+
+function revealActiveHour() {
   const active = document.querySelector("#ledgerBody tr.is-active");
-  if (active) active.scrollIntoView({ block: "nearest" });
+  if (!active) return;
+  // Scrubbing must never scroll the timeline out from under the pointer.
+  const frame = $("#ledgerScroll");
+  const bounds = frame.getBoundingClientRect();
+  const row = active.getBoundingClientRect();
+  const scale = bounds.width / frame.offsetWidth;
+  const top = bounds.top + ($("#ledger").classList.contains("wrapped") ? 0 : $("#ledgerHead").getBoundingClientRect().height);
+  if (row.top < top || row.height > bounds.bottom - top) frame.scrollTop += (row.top - top) / scale;
+  else if (row.bottom > bounds.bottom) frame.scrollTop += (row.bottom - bounds.bottom) / scale;
 }
 
 /* ───────── inspector ───────── */

@@ -1092,7 +1092,12 @@ fn latest_autosave(app: tauri::AppHandle) -> Result<Value, String> {
 /// can read without invoking a command that isn't registered.
 #[tauri::command]
 fn capabilities() -> Value {
-    json!({ "swarm": false, "ruleset": ruleset_json() })
+    // Wry calls WKWebView.setPageZoom directly. Older Intel Macs lack that selector.
+    #[cfg(target_os = "macos")]
+    let native_zoom = objc2::available!(macos = 11.0);
+    #[cfg(not(target_os = "macos"))]
+    let native_zoom = true;
+    json!({ "swarm": false, "ruleset": ruleset_json(), "nativeZoom": native_zoom })
 }
 
 fn write_new_excel_export(

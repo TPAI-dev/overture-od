@@ -17,6 +17,7 @@ import { renderTechTree } from "./techtree.js";
 import { renderHero } from "./hero.js";
 import { listOpenings, saveOpening, deleteOpening, openingAcres } from "./openings.js";
 import { mountHourGrid } from "./hourgrid.js";
+import { makeFloating } from "./floatwin.js";
 
 const RES = [
   ["platinum", "--c-plat"], ["lumber", "--c-lumber"], ["ore", "--c-ore"],
@@ -90,6 +91,8 @@ export function createEditor(deps) {
   // recordUndo(label) snapshots the plan for undo/redo BEFORE a mutation (see app.js history).
   const scrim = document.getElementById("editorScrim");
   const root = document.getElementById("editor");
+  // Drag by the header, resize from the edges; double-click the header to re-centre.
+  const floating = makeFloating(root, { handle: ".ed-head", storageKey: "overture.editorWindow", scrim });
   let hour = 1, tab = "build", manageKind = "draft_rate", buildSel = "home", buildDir = "build", trainDir = "train";
   let exploreSel = "plain", trainSel = 1; // the FOCUSED lane in the Build / Explore / Train windows
   // Lanes pinned visible beside the focused one (per tab, session-local). Lanes with queued
@@ -497,6 +500,7 @@ export function createEditor(deps) {
     root.hidden = false; scrim.hidden = false;
     scrim.onclick = close;
     render();
+    floating.place();
   }
   function close() { root.hidden = true; scrim.hidden = true; }
   // Re-render the open popover in place (e.g. after an external undo/redo changed this hour's

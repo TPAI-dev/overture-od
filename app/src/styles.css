@@ -394,6 +394,14 @@ select.field-input { text-transform: capitalize; cursor: pointer; }
 }
 /* the [hidden] attribute must beat the display:flex above, or the modal never closes */
 .editor[hidden], .editor-scrim[hidden] { display: none; }
+/* moved or resized by the user (floatwin.js): the backdrop clears so the build behind stays readable */
+.editor-scrim.floated { background: transparent; backdrop-filter: none; }
+.editor.floated { box-shadow: 0 12px 44px rgba(0,0,0,.6), 0 0 0 1px var(--line-strong); }
+.editor::after { /* resize grip */
+  content: ""; position: absolute; right: 2px; bottom: 2px; width: 10px; height: 10px; pointer-events: none;
+  background: linear-gradient(135deg, transparent 0 45%, var(--text-faint) 45% 55%, transparent 55% 70%, var(--text-faint) 70% 80%, transparent 80%);
+}
+.ed-head { cursor: move; }
 .ed-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; border-bottom: 1px solid var(--line-strong); background: linear-gradient(var(--panel), var(--panel-2)); }
 .ed-hour { display: flex; align-items: center; gap: 10px; font-size: var(--type-small); letter-spacing: .08em; color: var(--text-dim); }
 .ed-hour strong { font-family: var(--font-mono); font-size: 15px; color: var(--c-land); letter-spacing: 0; }
@@ -491,6 +499,7 @@ select.field-input { text-transform: capitalize; cursor: pointer; }
 /* queued actions live as a RIGHT COLUMN of the popup (flex sibling of the form), so adding many
    actions never pushes the form into a scroll — the queue scrolls independently beside it. */
 .ed-queue { flex: 0 0 320px; border-left: 1px solid var(--line-strong); background: var(--panel); padding: 12px 14px; overflow: auto; }
+:where(.editor.floated) .ed-queue { flex-basis: clamp(200px, 32%, 320px); } /* a narrowed window keeps room for the form; :where lets the responsive rules below still win */
 .ed-queue-cap { font-size: var(--type-caption); letter-spacing: .08em; text-transform: uppercase; color: var(--text-faint); margin-bottom: 7px; }
 .ed-queue-list { display: flex; flex-direction: column; gap: 5px; }
 /* queued-actions list — each row is INLINE-EDITABLE: a colour-coded label + a live quantity input +
